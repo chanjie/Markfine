@@ -9,6 +9,8 @@ A small, responsive Markdown editor for macOS, designed for focused writing and 
 - **When writing, focus on your words.** Live formatting and keyboard-first controls let you write directly in the document layout and perform almost every writing action without leaving the keyboard.
 - **When reading, focus on the content.** Editing controls and distractions fold away, leaving the outline and navigation you need for an immersive reading experience.
 
+Hold `⌘Q` for about a second to avoid quitting by accident, or choose Markfine → Quit Markfine from the menu.
+
 ## Experience
 
 ### A lightweight native app

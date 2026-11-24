@@ -1,4 +1,5 @@
 import { t } from './localization';
+import { navigateContextMenu } from './context-menu';
 
 export interface TabIdentity { id: string; title: string; path: string }
 
@@ -75,23 +76,27 @@ export function closeTargets(ids: readonly string[], id: string, scope: TabClose
   const index = ids.indexOf(id); if (index < 0) return [];
   return scope === 'all' ? [...ids] : scope === 'left' ? ids.slice(0, index) : scope === 'right' ? ids.slice(index + 1) : [id];
 }
+let dismissTabMenu: (() => void) | undefined;
 export function showTabMenu(event: MouseEvent, ids: string[], id: string, close: (scope: TabCloseScope) => void): void {
-  event.preventDefault(); document.getElementById('tab-menu')?.remove();
-  const menu = document.createElement('div'), previous = document.activeElement; menu.id = 'tab-menu'; menu.className = 'table-menu'; menu.setAttribute('role', 'menu');
+  event.preventDefault(); dismissTabMenu?.();
+  const menu = document.createElement('div'), previous = document.activeElement, events = new AbortController(); menu.id = 'tab-menu'; menu.className = 'table-menu'; menu.setAttribute('role', 'menu');
   const index = ids.indexOf(id);
-  const dismiss = () => { const focused=menu.contains(document.activeElement);menu.remove();if(focused&&previous instanceof HTMLElement&&previous.isConnected)previous.focus({preventScroll:true});document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', keyboard, true); document.dispatchEvent(new Event('tab-menu-dismissed')); };
-  const outside = (e: Event) => { if (!menu.contains(e.target as Node)) dismiss(); };
-  const keyboard = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismiss(); }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const buttons = [...menu.querySelectorAll('button')]; buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus({ preventScroll: true }); }
+  const dismiss = () => {
+    dismissTabMenu = undefined;
+    const focused = menu.contains(document.activeElement); events.abort(); menu.remove();
+    if (focused && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    document.dispatchEvent(new Event('tab-menu-dismissed'));
   };
+  dismissTabMenu = dismiss;
+  const outside = (e: Event) => { if (!menu.contains(e.target as Node)) dismiss(); };
   const choices: [TabCloseScope, string][] = [['current', t('关闭当前', 'Close Tab')]];
   if (index > 0) choices.push(['left', t('关闭左侧全部', 'Close Tabs to the Left')]);
   if (index < ids.length - 1) choices.push(['right', t('关闭右侧全部', 'Close Tabs to the Right')]);
   choices.push(['all', t('关闭所有', 'Close All Tabs')]);
   for (const [scope, text] of choices) { const button = document.createElement('button'); button.dataset.scope = scope; button.setAttribute('role', 'menuitem'); button.textContent = text; button.onclick = () => { dismiss(); close(scope); }; menu.append(button); }
   document.body.append(menu); menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4)) + 'px'; menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
-  document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', keyboard, true); menu.querySelector('button')?.focus({ preventScroll: true });
+  document.addEventListener('pointerdown', outside, { capture: true, signal: events.signal });
+  navigateContextMenu(menu, dismiss, events.signal);
 }
 
 export function installReadingTabs(strip: HTMLElement, trigger: HTMLElement): void {

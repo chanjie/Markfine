@@ -36,6 +36,42 @@ def input_digest():
     return digest.hexdigest()
 
 
+def committed_inputs():
+    """Return a commit identity only when every packaged input matches its Git blob."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=30)
+
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode or Path(os.fsdecode(top.stdout).strip()).resolve() != ROOT:
+        return None
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    if head.returncode:
+        return None
+    commit = head.stdout.decode().strip()
+    inputs = source_files() + [ROOT / "docs/USAGE.md"]
+    if any(path.is_symlink() for path in inputs):
+        return None
+    names = [str(path.relative_to(ROOT)) for path in inputs]
+    tree = git("ls-tree", "-rz", "--full-tree", commit)
+    if tree.returncode:
+        return None
+    blobs = {}
+    for entry in tree.stdout.split(b"\x00"):
+        if entry:
+            header, name = entry.split(b"\t", 1)
+            mode, kind, digest = header.split()
+            if kind == b"blob" and mode in (b"100644", b"100755"):
+                blobs[os.fsdecode(name)] = digest
+    committed_sources = {name for name in blobs if name.startswith(("Sources/", "Web/src/")) and name.endswith((".swift", ".ts"))}
+    if not committed_sources.issubset(names):
+        return None
+    actual = git("hash-object", "--no-filters", "--", *names)
+    if actual.returncode or actual.stdout.splitlines() != [blobs.get(name) for name in names]:
+        return None
+    short = git("rev-parse", "--short=6", commit)
+    return (commit, short.stdout.decode().strip()) if not short.returncode else None
+
+
 def environment():
     return dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CLANG_MODULE_CACHE_PATH=str(WORK / "Cache/clang-modules"),
                 SWIFTPM_MODULECACHE_OVERRIDE=str(WORK / "Cache/swift-modules"), XDG_CACHE_HOME=str(WORK / "Cache/xdg"),
@@ -95,7 +131,7 @@ def verify_resources(directory, input_id):
         raise RuntimeError("Build metadata does not match resources")
 
 
-def build(configuration, env):
+def build(configuration, env, require_commit=False):
     if run(["uname", "-s"], env).strip() != "Darwin":
         raise RuntimeError("Build Markfine on macOS")
     if not (ROOT / "Web/node_modules/esbuild").is_dir():
@@ -105,6 +141,9 @@ def build(configuration, env):
         raise RuntimeError("Invalid version/build metadata")
     if config["stage"] not in ["development", "mvp-candidate"]:
         raise RuntimeError("Unknown build stage")
+    identity = committed_inputs()
+    if require_commit and not identity:
+        raise RuntimeError("Delivery builds require inputs that match a Git commit")
     input_id = input_digest()
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     directory = WORK / "Runs" / stamp
@@ -184,6 +223,8 @@ def build(configuration, env):
                                         "UTTypeConformsTo": ["public.plain-text"], "UTTypeTagSpecification": {
                                             "public.filename-extension": ["md", "markdown"], "public.mime-type": ["text/markdown", "text/x-markdown"]}}],
     }
+    if identity:
+        info["MarkfineBuildCommitShort"] = identity[1]
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     verify_resources(app / "Contents/Resources/Editor", input_id)
     architectures = verify_binary(app / "Contents/MacOS/Markfine", env)
@@ -210,12 +251,16 @@ def build(configuration, env):
         raise RuntimeError("Quick Look extension metadata differs")
     if hashlib.sha256((app / "Contents/MacOS/Markfine").read_bytes()).digest() != hashlib.sha256((unpacked / "Markfine.app/Contents/MacOS/Markfine").read_bytes()).digest():
         raise RuntimeError("Unpacked application binary differs")
-    if input_digest() != input_id:
+    if plistlib.loads((unpacked / "Markfine.app/Contents/Info.plist").read_bytes()) != info:
+        raise RuntimeError("Unpacked application metadata differs")
+    shutil.copy2(ROOT / "docs/USAGE.md", output / "USAGE.md")
+    if input_digest() != input_id or (identity and committed_inputs() != identity):
         raise RuntimeError("Source changed during build; this output is not a verified build")
     metadata = {"identifier": identifier, "inputID": input_id, "configuration": configuration, "architecture": "universal", "architectures": architectures,
-                "zipSHA256": checksum, "adHocSignatureVerified": True, "notarized": False, "applicationLaunched": False}
+                 "zipSHA256": checksum, "adHocSignatureVerified": True, "notarized": False, "applicationLaunched": False}
+    if identity:
+        metadata.update(commit=identity[0], shortCommit=identity[1])
     (output / "BUILD.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    shutil.copy2(ROOT / "docs/USAGE.md", output / "USAGE.md")
     print("Application: " + str(app.relative_to(ROOT)), flush=True)
     return output
 
@@ -224,12 +269,13 @@ def main():
     parser = argparse.ArgumentParser(description="Build/package Markfine without launching or installing it.")
     parser.add_argument("command", nargs="?", choices=["build", "install"], default="build")
     parser.add_argument("--configuration", choices=["release", "debug"], default="release")
+    parser.add_argument("--require-commit", action="store_true", help="Refuse to package inputs that do not match HEAD")
     arguments = parser.parse_args()
     env = environment()
     if arguments.command == "install":
         run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], env, cwd=ROOT / "Web")
     else:
-        build(arguments.configuration, env)
+        build(arguments.configuration, env, arguments.require_commit)
 
 
 if __name__ == "__main__":

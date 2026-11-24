@@ -5,7 +5,8 @@ export const shortcutGroups: { zh: string; en: string; rows: Shortcut[] }[] = [
   { zh: '文件', en: 'File', rows: [
     ['新建文档／标签', 'New document / tab', '⌘N / ⌘T'], ['打开／保存', 'Open / Save', '⌘O / ⌘S'],
     ['导出 PDF／Word', 'Export PDF / Word', '⇧⌘E'], ['打印', 'Print', '⌘P'],
-    ['关闭标签；无标签时退出', 'Close tab; quit when no tabs remain', '⌘W'], ['关闭窗口／退出', 'Close window / Quit', '⇧⌘W / ⌘Q']
+    ['关闭标签；无标签时退出', 'Close tab; quit when no tabs remain', '⌘W'], ['关闭窗口', 'Close window', '⇧⌘W'],
+    ['退出（按住约 1 秒）', 'Quit (hold for about 1 second)', '⌘Q']
   ] },
   { zh: '编辑', en: 'Edit', rows: [
     ['撤销／重做', 'Undo / Redo', '⌘Z / ⇧⌘Z'], ['剪切／复制／粘贴／全选', 'Cut / Copy / Paste / Select all', '⌘X / ⌘C / ⌘V / ⌘A'],

@@ -8,6 +8,7 @@ import { t } from './localization';
 import { pairedPunctuation } from './paired-punctuation';
 import { formatTransaction } from './commands';
 import { tableCellWriteback } from './markdown-input-state';
+import { navigateContextMenu } from './context-menu';
 
 export interface TableCell { from: number; to: number; text: string }
 export interface TableRow { cells: TableCell[]; header: boolean }
@@ -400,14 +401,7 @@ class TableController {
     menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8))}px`;
     this.menuEvents = new AbortController();
     document.addEventListener('pointerdown', event => { if (!menu.contains(event.target as Node)) this.dismissMenu(); }, { capture: true, signal: this.menuEvents.signal });
-    menu.onkeydown = event => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.dismissMenu(); }
-      if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
-        event.preventDefault(); const buttons = [...menu.querySelectorAll('button')], index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].focus({ preventScroll: true });
-      }
-    };
-    menu.querySelector('button')?.focus({ preventScroll: true });
+    navigateContextMenu(menu, () => this.dismissMenu(), this.menuEvents.signal);
   }
   private askCount(action: TableAction, row: number, column: number): void {
     this.dismissMenu(); this.dialog?.remove();

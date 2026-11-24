@@ -38,33 +38,50 @@ export function contextMenu(x: number, y: number, actions: MenuAction[], classNa
   document.body.append(menu);
   menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
   menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target as Node)) dismiss(); }, { capture: true, signal: events.signal });
+  navigateContextMenu(menu, dismiss, events.signal, keepFocus && previous instanceof HTMLElement ? previous : undefined);
+}
+
+/** Mouse and keyboard update the same item, including menus that leave focus in the editor. */
+export function navigateContextMenu(menu: HTMLElement, dismiss: () => void, signal: AbortSignal, focusOwner?: HTMLElement): void {
   const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-  let active = 0;
-  const highlight = () => {
-    buttons.forEach((button, index) => button.classList.toggle('selected', index === active));
-    if (previous instanceof HTMLElement && buttons[active]) previous.setAttribute('aria-activedescendant', buttons[active].id);
+  let active: HTMLButtonElement | undefined;
+  const select = (button: HTMLButtonElement | undefined, moveFocus = true) => {
+    if (!button) return;
+    if (active !== button) {
+      active?.classList.remove('selected');
+      active = button;
+      button.classList.add('selected');
+      focusOwner?.setAttribute('aria-activedescendant', button.id);
+    }
+    if (moveFocus && !focusOwner && document.activeElement !== button) button.focus({ preventScroll: true });
   };
-  if (keepFocus) {
+  const buttonFor = (target: EventTarget | null) => buttons.find(button => target instanceof Node && button.contains(target));
+  if (focusOwner) {
     // Focus outside a contenteditable clears WebKit's visible DOM selection even
     // when the CM selection is unchanged. Use active-descendant menu navigation.
-    menu.id = 'context-menu-' + ++menuSequence;
+    if (!menu.id) menu.id = 'context-menu-' + ++menuSequence;
     buttons.forEach((button, index) => { button.id = menu.id + '-' + index; });
-    previous?.setAttribute('aria-controls', menu.id); highlight();
-    menu.addEventListener('mousedown', event => event.preventDefault(), { signal: events.signal });
+    focusOwner.setAttribute('aria-controls', menu.id);
+    menu.addEventListener('mousedown', event => event.preventDefault(), { signal });
   }
-  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target as Node)) dismiss(); }, { capture: true, signal: events.signal });
+  menu.addEventListener('focusin', event => select(buttonFor(event.target), false), { signal });
+  // A stationary pointer must not override arrow navigation.
+  menu.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'touch') select(buttonFor(event.target));
+  }, { signal });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); }
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault(); event.stopPropagation();
-      const index = keepFocus ? active : buttons.indexOf(document.activeElement as HTMLButtonElement);
-      active = (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-      if (keepFocus) highlight(); else buttons[active]?.focus({ preventScroll: true });
-    } else if (keepFocus && event.key === 'Enter') {
-      event.preventDefault(); event.stopPropagation(); buttons[active]?.click();
-    } else if (keepFocus && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+      if (!active) return;
+      const index = (buttons.indexOf(active) + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+      select(buttons[index]);
+    } else if (event.key === 'Enter' && (focusOwner || menu.contains(document.activeElement))) {
+      event.preventDefault(); event.stopPropagation(); active?.click();
+    } else if (focusOwner && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
       dismiss(); // Ordinary typing returns to the original input instead of editing behind a stale menu.
     }
-  }, { capture: true, signal: events.signal });
-  if (!keepFocus) buttons[0]?.focus({ preventScroll: true });
+  }, { capture: true, signal });
+  select(buttons[0]);
 }

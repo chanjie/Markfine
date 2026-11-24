@@ -160,7 +160,10 @@ body { position:relative; isolation:isolate; }
 .reading-content p { margin-top:0; margin-bottom:0; }
 /* The welcome page shares the fixed paper underneath the rest of the workspace. */
 .empty { background:transparent; }
-.ordered-list-menu button.selected { background:var(--wash); }
+/* Focus remains on the menu item for keyboard and assistive technology, but only the current item is painted. */
+.table-menu button:hover { background:transparent; }
+.table-menu button:focus { outline:none; }
+.table-menu button.selected { background:var(--hover); }
 :root[data-appearance=dark] .hljs-keyword,:root[data-appearance=dark] .hljs-selector-tag,:root[data-appearance=dark] .hljs-meta { color:#d6b3dc; }
 :root[data-appearance=dark] .hljs-string,:root[data-appearance=dark] .hljs-regexp,:root[data-appearance=dark] .hljs-attr { color:#b6d5a1; }
 :root[data-appearance=dark] .hljs-number,:root[data-appearance=dark] .hljs-literal { color:#e4ba8b; }

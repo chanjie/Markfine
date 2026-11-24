@@ -13,6 +13,7 @@
 ```sh
 python3 Scripts/build.py install       # 按锁文件安装构建依赖，禁用 lifecycle scripts
 python3 Scripts/build.py               # 默认 Release Universal .app、ad-hoc 签名、ZIP 和 SHA-256
+python3 Scripts/build.py --require-commit # 试用／正式交付：从已提交的产品输入构建
 python3 Scripts/build.py --configuration debug
 ```
 
@@ -32,7 +33,7 @@ python3 Scripts/release.py Dist/<最终构建目录>/<本次构建> --notes <本
 
 只做 Web 静态检查可执行 `npm --prefix Web run check`。直接 `swift build` 能编译原生模块，但不会生成完整 Web 资源或 `.app`；运行应用应使用打包结果，不直接运行裸二进制。
 
-版本元数据在 `Config/Build.json`：`version` 为三段版本号，`build` 为递增正整数，`stage` 为 `development` 或 `mvp-candidate`。修改产品后出新包应递增构建号。每次构建计算产品输入摘要，核对包内资源和解压后签名；没有证书/公证时仍需用户按系统提示批准。
+版本元数据在 `Config/Build.json`：`version` 为三段版本号，`build` 为递增正整数，`stage` 为 `development` 或 `mvp-candidate`。修改产品后出新包应递增构建号。每次构建计算产品输入摘要，核对包内资源和解压后签名；打包输入与当前提交一致时，「关于 Markfine」显示版本号和短提交 ID，`BUILD.json` 记录完整提交 ID。没有证书/公证时仍需用户按系统提示批准。
 
 ## 2. 目录和模块边界
 

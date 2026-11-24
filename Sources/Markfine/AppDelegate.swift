@@ -62,6 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var preferences: [String: Any] { settings.values }
     private var readingEnabled = false
     private let windowPaper = WindowPaper()
+    private let quitHint = QuitShortcutHint()
+    private lazy var quitShortcut = QuitShortcut(isStillDown: QuitShortcut.isHeldInActiveApplication,
+        showHint: { [weak self] in
+            guard let self, NSApp.isActive else { return }
+            self.quitHint.show(self.settings.text("按住 ⌘Q 以退出", "Hold ⌘Q to quit"), above: NSApp.keyWindow)
+        }, quit: { NSApp.terminate(nil) })
+    private var quitShortcutMonitor: Any?
     private var physicalShortcutMonitor: Any?
     private var magnificationMonitor: Any?
     private var savingDiagram = false
@@ -125,6 +132,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
         configureWindow(); configureMenu(); updateBackground()
+        quitShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+            guard let self, NSApp.isActive else { return event }
+            return self.quitShortcut.handle(event)
+        }
         let cache = try runtime.startSession()
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         ruleRoot = cache
@@ -189,7 +200,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        quitShortcut.cancel()
+        quitHint.hide()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if let quitShortcutMonitor { NSEvent.removeMonitor(quitShortcutMonitor) }
+        quitShortcutMonitor = nil
         if let physicalShortcutMonitor { NSEvent.removeMonitor(physicalShortcutMonitor) }
         physicalShortcutMonitor = nil
         if let magnificationMonitor { NSEvent.removeMonitor(magnificationMonitor) }
@@ -202,13 +220,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let item = NSMenuItem(); let menu = NSMenu(title: l(name)); item.submenu = menu; main.addItem(item); return menu
         }
         let app = menu("Markfine")
-        app.addItem(withTitle: l("关于 Markfine"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: l("关于 Markfine"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
         add("首选项…", key: ",", action: "preferences", to: app)
         add(settings.text("缓存清理…", "Clear App Data…"), key: "", action: "clearCache", to: app)
         app.addItem(.separator())
         app.addItem(withTitle: l("隐藏 Markfine"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
-        app.addItem(withTitle: l("退出 Markfine"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = app.addItem(withTitle: l("退出 Markfine"), action: #selector(quitFromMenu(_:)), keyEquivalent: "q")
+        quitItem.target = self
         let file = menu("文件")
         add("新建", key: "n", action: "new", to: file)
         add("新建标签页", key: "t", action: "new", to: file)
@@ -795,10 +814,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if closeApproved { return true }; requestCloseAll(terminating: false); return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitShortcut.cancel()
+        quitHint.hide()
         if closeApproved || (!ready && documents.isEmpty && opening == 0) { return .terminateNow }
         guard opening == 0, saving.isEmpty, pasteTask == nil, copying.isEmpty, !outputController.busy, !savingDiagram else { notice(settings.text("请先等待保存、图片或导出任务完成", "Wait for saving, image processing or document output")); return .terminateCancel }
         requestCloseAll(terminating: true)
         return closeRequest == nil ? .terminateCancel : .terminateLater
+    }
+
+    @objc private func quitFromMenu(_ sender: NSMenuItem) {
+        // Menus can dispatch equivalents in tracking loops outside local monitors.
+        // A mouse click or normal keyboard activation of the menu item still quits.
+        if let event = NSApp.currentEvent, QuitShortcut.matches(event) {
+            if NSApp.isActive { _ = quitShortcut.handle(event) }
+        } else {
+            NSApp.terminate(sender)
+        }
+    }
+
+    @objc private func showAbout(_ sender: NSMenuItem) {
+        if let shortCommit = Bundle.main.object(forInfoDictionaryKey: "MarkfineBuildCommitShort") as? String {
+            NSApp.orderFrontStandardAboutPanel(options: [.version: shortCommit])
+        } else {
+            NSApp.orderFrontStandardAboutPanel(sender)
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
