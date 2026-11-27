@@ -5,13 +5,11 @@ import AppKit
 final class QuitShortcut {
     private static let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
     private var key: UInt16?
-    private var deadline: Task<Void, Never>?
-    private let isStillDown: (UInt16) -> Bool
+    private var deadline: Timer?
     private let showHint: () -> Void
     private let quit: () -> Void
 
-    init(isStillDown: @escaping (UInt16) -> Bool, showHint: @escaping () -> Void, quit: @escaping () -> Void) {
-        self.isStillDown = isStillDown
+    init(showHint: @escaping () -> Void, quit: @escaping () -> Void) {
         self.showHint = showHint
         self.quit = quit
     }
@@ -25,15 +23,15 @@ final class QuitShortcut {
         switch event.type {
         case .keyDown where Self.matches(event):
             if !event.isARepeat {
-                cancel() // A fresh key-down also recovers from a release swallowed by AppKit.
-                let keyCode = event.keyCode
-                key = keyCode
-                deadline = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    guard !Task.isCancelled, let self, self.isStillDown(keyCode) else { return }
-                    self.deadline = nil
-                    self.quit()
+                cancel()
+                key = event.keyCode
+                // Use the foreground app's own down/up events rather than querying
+                // a separate system keyboard state. Do not fire during menu tracking.
+                let timer = Timer(timeInterval: 1, repeats: false) { [weak self] timer in
+                    MainActor.assumeIsolated { self?.holdElapsed(timer) }
                 }
+                deadline = timer
+                RunLoop.main.add(timer, forMode: .default)
             }
             return nil // Even repeats after a cancelled quit cannot start another hold.
         case .keyUp where key == event.keyCode:
@@ -41,6 +39,8 @@ final class QuitShortcut {
             return nil
         case .flagsChanged where event.modifierFlags.intersection(Self.modifiers) != .command:
             finish(showHint: !event.modifierFlags.contains(.command))
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            cancel() // Resume interacting with the app, including the native close button.
         default:
             break
         }
@@ -49,79 +49,72 @@ final class QuitShortcut {
 
     func cancel() { finish(showHint: false) }
 
+    private func holdElapsed(_ timer: Timer) {
+        guard deadline === timer else { return }
+        deadline = nil
+        quit()
+    }
+
     private func finish(showHint: Bool) {
         let wasWaiting = deadline != nil
-        deadline?.cancel()
+        deadline?.invalidate()
         deadline = nil
         key = nil
         if showHint && wasWaiting { self.showHint() }
-    }
-
-    static func isHeldInActiveApplication(_ key: UInt16) -> Bool {
-        // Confirm the chord at the deadline in case a release is queued or a nested
-        // AppKit tracking loop swallowed it. This neither installs a global monitor
-        // nor requests input-monitoring permissions.
-        NSApp.isActive && NSEvent.modifierFlags.intersection(modifiers) == .command
-            && CGEventSource.keyState(.combinedSessionState, key: key)
     }
 }
 
 @MainActor
 final class QuitShortcutHint {
-    private final class HintPanel: NSPanel {
-        override var canBecomeKey: Bool { false }
-        override var canBecomeMain: Bool { false }
+    private final class PassthroughView: NSVisualEffectView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
-    private var panel: NSPanel?
-    private var timeout: Task<Void, Never>?
+    private var overlay: NSView?
+    private var timeout: Timer?
 
-    func show(_ text: String, above window: NSWindow?) {
+    func show(_ text: String, in content: NSView) {
         hide()
-        guard let screen = window?.screen ?? NSScreen.main else { return }
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .labelColor
-        label.sizeToFit()
-        let size = NSSize(width: ceil(label.frame.width) + 32, height: ceil(label.frame.height) + 18)
-        let visible = screen.visibleFrame, anchor = window?.frame ?? visible
-        let x = min(max(anchor.midX - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8)
-        let y = min(max(anchor.maxY - size.height - 64, visible.minY + 8), visible.maxY - size.height - 8)
-        let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
-        let panel = HintPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = true
-        panel.animationBehavior = .none
-        panel.level = .floating
-        panel.appearance = window?.effectiveAppearance
-        let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        label.translatesAutoresizingMaskIntoConstraints = false
+        // Keep the hint inside the existing window so it cannot change key
+        // window, first responder, title-bar controls or mouse routing.
+        let background = PassthroughView()
+        background.translatesAutoresizingMaskIntoConstraints = false
         background.material = .popover
-        background.blendingMode = .behindWindow
+        background.blendingMode = .withinWindow
         background.state = .active
         background.wantsLayer = true
         background.layer?.cornerRadius = 9
         background.layer?.masksToBounds = true
-        label.setFrameOrigin(NSPoint(x: (size.width - label.frame.width) / 2, y: (size.height - label.frame.height) / 2))
         background.addSubview(label)
-        panel.contentView = background
-        self.panel = panel
-        panel.orderFront(nil)
-        NSAccessibility.post(element: window ?? panel, notification: .announcementRequested,
-            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.low.rawValue])
-        timeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.hide()
+        content.addSubview(background, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            background.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            background.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            label.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: background.topAnchor, constant: 9),
+            label.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -9)
+        ])
+        overlay = background
+        if let window = content.window, window.isKeyWindow {
+            NSAccessibility.post(element: window, notification: .announcementRequested,
+                userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.low.rawValue])
         }
+        let timer = Timer(timeInterval: 2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hide() }
+        }
+        timeout = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func hide() {
-        timeout?.cancel()
+        timeout?.invalidate()
         timeout = nil
-        panel?.orderOut(nil)
-        panel = nil
+        overlay?.removeFromSuperview()
+        overlay = nil
     }
 }

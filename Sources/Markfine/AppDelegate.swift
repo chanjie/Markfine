@@ -63,11 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var readingEnabled = false
     private let windowPaper = WindowPaper()
     private let quitHint = QuitShortcutHint()
-    private lazy var quitShortcut = QuitShortcut(isStillDown: QuitShortcut.isHeldInActiveApplication,
-        showHint: { [weak self] in
-            guard let self, NSApp.isActive else { return }
-            self.quitHint.show(self.settings.text("按住 ⌘Q 以退出", "Hold ⌘Q to quit"), above: NSApp.keyWindow)
-        }, quit: { NSApp.terminate(nil) })
+    private lazy var quitShortcut = QuitShortcut(showHint: { [weak self] in
+        guard let self, NSApp.isActive, let content = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentView else { return }
+        self.quitHint.show(self.settings.text("按住 ⌘Q 以退出", "Hold ⌘Q to quit"), in: content)
+    }, quit: {
+        if NSApp.isActive { NSApp.terminate(nil) }
+    })
     private var quitShortcutMonitor: Any?
     private var physicalShortcutMonitor: Any?
     private var magnificationMonitor: Any?
@@ -132,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
         configureWindow(); configureMenu(); updateBackground()
-        quitShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+        quitShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, NSApp.isActive else { return event }
             return self.quitShortcut.handle(event)
         }
@@ -168,7 +169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         webView.underPageBackgroundColor = window.backgroundColor
         window.minSize = NSSize(width: 720, height: 480)
-        window.isReleasedWhenClosed = false; window.contentView = webView; window.delegate = self; window.center()
+        let content = NSView(frame: webView.frame)
+        webView.frame = content.bounds
+        webView.autoresizingMask = [.width, .height]
+        content.addSubview(webView)
+        window.isReleasedWhenClosed = false; window.contentView = content; window.delegate = self; window.center()
         if !pendingURLs.isEmpty, let screen = window.screen ?? NSScreen.main { window.setFrame(screen.visibleFrame, display: false) }
         self.window = window
         // An input method may translate Ctrl-Shift-Backquote to “·” before WebKit
@@ -811,6 +816,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         else if permitted { window?.close(); NSApp.terminate(nil) }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        quitShortcut.cancel()
+        quitHint.hide()
         if closeApproved { return true }; requestCloseAll(terminating: false); return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
