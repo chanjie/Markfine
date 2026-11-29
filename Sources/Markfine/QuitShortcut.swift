@@ -27,7 +27,7 @@ final class QuitShortcut {
                 key = event.keyCode
                 // Use the foreground app's own down/up events rather than querying
                 // a separate system keyboard state. Do not fire during menu tracking.
-                let timer = Timer(timeInterval: 1, repeats: false) { [weak self] timer in
+                let timer = Timer(timeInterval: 0.5, repeats: false) { [weak self] timer in
                     MainActor.assumeIsolated { self?.holdElapsed(timer) }
                 }
                 deadline = timer
