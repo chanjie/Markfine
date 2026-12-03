@@ -95,8 +95,8 @@ private enum PreviewPage {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
         :root{color-scheme:light dark}body{margin:0;background:#f7f3e7;color:#303b34;font:16px/1.75 -apple-system,BlinkMacSystemFont,sans-serif;overflow-wrap:anywhere}article{max-width:780px;margin:0 auto;padding:36px 42px 80px}h1,h2,h3,h4,h5,h6{line-height:1.35;margin:1.3em 0 .5em}p{margin:.65em 0}a{color:#466c55}blockquote{border-left:3px solid #c3c6b9;margin-left:0;padding-left:18px;color:#68746a}pre{overflow:auto;padding:14px;background:#ece7db;border-radius:6px}code{font:0.9em Menlo,monospace;background:#e8e2d5;border-radius:3px}pre code{background:none}table{border-collapse:collapse;max-width:100%;display:block;overflow:auto}th,td{border:1px solid #d0d0c4;padding:7px 12px}th{background:#eae5d8}img{max-width:100%;height:auto}input{pointer-events:none}hr{border:0;border-top:1px solid #d0d0c4}
-        @media(prefers-color-scheme:dark){body{background:#1a1e1b;color:#e2e8e0}pre,code,th{background:#303831}blockquote{color:#a4b3a7}th,td{border-color:#59665b}a{color:#a4d3af}}
-        .image-reference-source{white-space:pre-wrap}
+        .image-reference-source{font-size:12px;color:#60675f;white-space:pre-wrap}
+        @media(prefers-color-scheme:dark){body{background:#1a1e1b;color:#e2e8e0}pre,code,th{background:#303831}blockquote{color:#a4b3a7}th,td{border-color:#59665b}a{color:#a4d3af}.image-reference-source{color:#9ca99e}}
         </style></head><body><article>\(html)</article></body></html>
         """
         return Data(page.utf8)
