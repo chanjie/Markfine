@@ -118,8 +118,8 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         let updates = NSButton(checkboxWithTitle: settings.text("自动检查更新", "Check for updates automatically"), target: self, action: #selector(changeUpdateChecks(_:)))
         updates.state = settings.automaticUpdateChecks ? .on : .off; stack.addArrangedSubview(updates)
         let updateNote = NSTextField(wrappingLabelWithString: settings.text(
-            "开启后，Markfine 运行期间每天最多向 GitHub 检查一次正式版本。只提醒，不下载或安装。",
-            "When enabled, Markfine checks GitHub for a stable release at most once a day while running. It never downloads or installs updates."))
+            "开启后，有新版本时会提醒你，不会自动下载或安装。",
+            "When enabled, Markfine notifies you about new versions without automatically downloading or installing them."))
         updateNote.font = .systemFont(ofSize: 11); updateNote.textColor = .secondaryLabelColor; stack.addArrangedSubview(updateNote)
         let restore = NSButton(title: settings.text("恢复默认设置…", "Restore Defaults…"), target: self, action: #selector(restoreDefaults))
         restore.bezelStyle = .rounded; stack.addArrangedSubview(restore)
