@@ -10,6 +10,7 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     let settings: ApplicationSettings
     var onChange: (() -> Void)?
     var onStorageChange: (() -> Void)?
+    var onUpdateChecksChange: (() -> Void)?
     private let storage: S3Settings
     private var tabs: NSTabView?
     private var storageForm: ImageStoragePreferences?
@@ -114,6 +115,12 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         recentNote.font = .systemFont(ofSize: 11); recentNote.textColor = .secondaryLabelColor; stack.addArrangedSubview(recentNote)
         let form = ImageStoragePreferences(storage: storage, settings: settings); storageForm = form; form.onChange = { [weak self] in self?.onStorageChange?() }; images.addArrangedSubview(form.makeView())
         stack = general
+        let updates = NSButton(checkboxWithTitle: settings.text("自动检查更新", "Check for updates automatically"), target: self, action: #selector(changeUpdateChecks(_:)))
+        updates.state = settings.automaticUpdateChecks ? .on : .off; stack.addArrangedSubview(updates)
+        let updateNote = NSTextField(wrappingLabelWithString: settings.text(
+            "开启后，Markfine 运行期间每天最多向 GitHub 检查一次正式版本。只提醒，不下载或安装。",
+            "When enabled, Markfine checks GitHub for a stable release at most once a day while running. It never downloads or installs updates."))
+        updateNote.font = .systemFont(ofSize: 11); updateNote.textColor = .secondaryLabelColor; stack.addArrangedSubview(updateNote)
         let restore = NSButton(title: settings.text("恢复默认设置…", "Restore Defaults…"), target: self, action: #selector(restoreDefaults))
         restore.bezelStyle = .rounded; stack.addArrangedSubview(restore)
         tabs.selectTabViewItem(withIdentifier: selected)
@@ -140,6 +147,10 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     }
     @objc private func changeCheckbox(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, settings.set(key, sender.state == .on) else { return }; onChange?()
+    }
+    @objc private func changeUpdateChecks(_ sender: NSButton) {
+        settings.automaticUpdateChecks = sender.state == .on
+        onUpdateChecksChange?()
     }
     func numberOfItems(in comboBox: NSComboBox) -> Int { filteredFonts[comboBox.identifier?.rawValue ?? ""]?.count ?? 0 }
     func comboBox(_ comboBox: NSComboBox, objectValueForItemAt index: Int) -> Any? {

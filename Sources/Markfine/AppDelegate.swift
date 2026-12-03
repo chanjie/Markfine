@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private lazy var preferencesController = PreferencesController(settings: settings, storage: imageStorage)
     private lazy var outputController = DocumentOutputController(settings: settings)
     private let notifications = ExportNotifications()
+    private lazy var updates = UpdateChecks(settings: settings)
+    private var availableRelease: PublishedRelease?
+    private var viewReleaseMenuItem: NSMenuItem?
+    private var pendingUpdateStatus: (UpdateChecks.Result, Bool)?
     private var pendingExportLocationNotice = false
     private var pendingExportReveal: URL?
     private var preferences: [String: Any] { settings.values }
@@ -91,6 +95,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         notifications.reveal = { [weak self] url in
             guard let self else { return }
             if self.initialLoadFinished { self.revealExport(url) } else { self.pendingExportReveal = url }
+        }
+        notifications.updateSelected = { [weak self] release, shouldOpen in
+            guard let self else { return }
+            if shouldOpen { self.openRelease(release) }
+            else {
+                self.setAvailableRelease(release)
+                self.queueUpdateStatus(.available(release), manual: true)
+            }
         }
         notifications.activate()
     }
@@ -154,6 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.configuration.userContentController.add(list)
         webView.load(URLRequest(url: EditorScheme.page))
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        updates.didCheck = { [weak self] result, manual in self?.updateCheckFinished(result, manual: manual) }
+        updates.start()
     }
 
     private func configureWindow() {
@@ -210,7 +224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         quitHint.hide()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        updates.refresh()
+        showPendingUpdateStatus()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        updates.stop()
         if let quitShortcutMonitor { NSEvent.removeMonitor(quitShortcutMonitor) }
         quitShortcutMonitor = nil
         if let physicalShortcutMonitor { NSEvent.removeMonitor(physicalShortcutMonitor) }
@@ -226,6 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         let app = menu("Markfine")
         app.addItem(withTitle: l("关于 Markfine"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
+        add(settings.text("检查更新…", "Check for Updates…"), key: "", action: "checkUpdates", to: app)
+        let viewRelease = NSMenuItem(title: settings.text("查看新版…", "View New Release…"), action: #selector(viewAvailableRelease(_:)), keyEquivalent: "")
+        viewRelease.target = self; viewRelease.isHidden = availableRelease == nil
+        app.addItem(viewRelease); viewReleaseMenuItem = viewRelease
         add("首选项…", key: ",", action: "preferences", to: app)
         add(settings.text("缓存清理…", "Clear App Data…"), key: "", action: "clearCache", to: app)
         app.addItem(.separator())
@@ -312,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
         if action == "clearRecent" { recent.clear(); updateRecentMenu(); return }
+        if action == "checkUpdates" { updates.checkManually(); return }
         if action == "toggleWorkspaceRecents" { settings.set("showWorkspaceRecents", preferences["showWorkspaceRecents"] as? Bool != true); preferencesChanged(); return }
         if action == "clearCache" {
             guard let window, let runtime else { return }
@@ -339,6 +364,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func showPreferences() {
         preferencesController.onStorageChange = { [weak self] in self?.storageChanged() }
+        preferencesController.onUpdateChecksChange = { [weak self] in
+            guard let self else { return }
+            if self.settings.automaticUpdateChecks {
+                // An explicit opt-in is the only time update checks can ask for notification permission.
+                Task { await self.notifications.prepare(); self.updates.refresh() }
+            } else { self.refreshUpdateChecks() }
+        }
         preferencesController.onChange = { [weak self] in self?.preferencesChanged() }; preferencesController.show()
     }
     private func storageChanged() {
@@ -348,8 +380,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         preferencesController.refresh()
     }
     private func preferencesChanged() {
+        refreshUpdateChecks()
         recent.enforceLimit()
         emit(["kind": "preferences", "preferences": preferences]); configureMenu(); updateWindowTitle(); updateBackground()
+    }
+    private func refreshUpdateChecks() {
+        if !settings.automaticUpdateChecks, pendingUpdateStatus?.1 == false { pendingUpdateStatus = nil }
+        updates.refresh()
+    }
+
+    private func setAvailableRelease(_ release: PublishedRelease?) {
+        availableRelease = release
+        viewReleaseMenuItem?.isHidden = release == nil
+    }
+
+    private func updateCheckFinished(_ result: UpdateChecks.Result, manual: Bool) {
+        switch result {
+        case .available(let release):
+            setAvailableRelease(release)
+            if manual {
+                _ = updates.claimReminder(release)
+                queueUpdateStatus(result, manual: true)
+            } else if updates.claimReminder(release) {
+                Task { [weak self] in
+                    guard let self else { return }
+                    let sent = await self.notifications.announce(release, english: self.settings.english) { self.settings.automaticUpdateChecks }
+                    if !sent, self.settings.automaticUpdateChecks, self.availableRelease?.tag == release.tag {
+                        self.queueUpdateStatus(result, manual: false)
+                    }
+                }
+            }
+        case .current:
+            setAvailableRelease(nil)
+            if manual { queueUpdateStatus(result, manual: true) }
+        case .failed:
+            if manual { queueUpdateStatus(result, manual: true) }
+        }
+    }
+
+    private func queueUpdateStatus(_ result: UpdateChecks.Result, manual: Bool) {
+        if !manual, pendingUpdateStatus?.1 == true { return }
+        pendingUpdateStatus = (result, manual)
+        showPendingUpdateStatus()
+    }
+
+    private func showPendingUpdateStatus() {
+        guard initialLoadFinished, NSApp.isActive, let (result, manual) = pendingUpdateStatus else { return }
+        pendingUpdateStatus = nil
+        let title: String
+        let details: String
+        let release: PublishedRelease?
+        switch result {
+        case .available(let found):
+            release = found
+            title = settings.text("Markfine 有新版本", "Markfine update available")
+            details = settings.text("版本 \(found.version.number) 已在 GitHub 发布。", "Version \(found.version.number) is available on GitHub.")
+        case .current:
+            release = nil
+            title = settings.text("没有可用的新版本", "No update available")
+            details = ""
+        case .failed:
+            release = nil
+            title = settings.text("无法检查更新", "Unable to check for updates")
+            details = settings.text("请稍后重试。", "Try again later.")
+        }
+        if manual, let parent = NSApp.keyWindow, parent.attachedSheet == nil, parent.sheetParent == nil, NSApp.modalWindow == nil {
+            let alert = NSAlert()
+            alert.messageText = title; alert.informativeText = details
+            if release != nil { alert.addButton(withTitle: settings.text("查看版本", "View Release")) }
+            alert.addButton(withTitle: settings.text("关闭", "Close"))
+            alert.beginSheetModal(for: parent) { [weak self] response in
+                if response == .alertFirstButtonReturn, let release { self?.openRelease(release) }
+            }
+        } else if ready, !webFailed {
+            notice(release == nil ? title : details + settings.text(" 可从 Markfine 菜单查看新版。", " Choose View New Release from the Markfine menu."))
+        }
+    }
+
+    @objc private func viewAvailableRelease(_ sender: NSMenuItem) {
+        if let availableRelease { openRelease(availableRelease) }
+    }
+
+    private func openRelease(_ release: PublishedRelease) {
+        if !NSWorkspace.shared.open(release.page), ready, !webFailed {
+            notice(settings.text("无法打开 GitHub 版本页面。", "The GitHub release page could not be opened."))
+        }
     }
     private func setReadingMode(_ enabled: Bool) {
         readingEnabled = enabled
@@ -408,6 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let late = pendingURLs; pendingURLs.removeAll()
         for url in late { await openLocation(url) }
         _ = try await deliver(["kind": "initialReady"])
+        showPendingUpdateStatus()
         if pendingExportLocationNotice { pendingExportLocationNotice = false; notice(settings.text("导出文件已移动或不可用。", "The exported file has moved or is unavailable.")) }
         if let url = pendingExportReveal { pendingExportReveal = nil; revealExport(url) }
     }

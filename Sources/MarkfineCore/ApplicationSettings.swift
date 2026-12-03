@@ -14,6 +14,7 @@ public final class ApplicationSettings {
         "leftWidth": 220.0, "rightWidth": 220.0, "editLineSpacing": 1.3, "readLineSpacing": 1.3, "editZoom": 1.0, "readZoom": 1.0
     ]
     private static let exportKeys = ["exportLayout.pdf", "exportLayout.docx", "exportLastFormat"]
+    private static let automaticUpdateKey = "releaseChecks.enabled"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public var values: [String: Any] {
         var result = Self.initial
@@ -24,6 +25,15 @@ public final class ApplicationSettings {
         return result
     }
     public var english: Bool { values["locale"] as? String == "en" }
+    /// Kept outside the Web preference allowlist; only native UI can opt in to requests.
+    public var automaticUpdateChecks: Bool {
+        get {
+            guard let value = defaults.object(forKey: Self.automaticUpdateKey) as? NSNumber,
+                  CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+            return value.boolValue
+        }
+        set { defaults.set(newValue, forKey: Self.automaticUpdateKey) }
+    }
     public func lineHeight(reading: Bool, source: Bool = false) -> Double { (reading || source ? Self.bodyLineHeight : Self.editingLineHeight) * (values[reading ? "readLineSpacing" : "editLineSpacing"] as? Double ?? 1.3) }
     public var defaultExportLayout: ExportLayout {
         let preferences = values
@@ -59,11 +69,11 @@ public final class ApplicationSettings {
         return true
     }
     public var storedByteCount: Int {
-        let values = (Array(Self.initial.keys) + Self.exportKeys).reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
+        let values = (Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey]).reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
         return values.isEmpty ? 0 : (try? JSONSerialization.data(withJSONObject: values).count) ?? 0
     }
     /// Reset this app's preference whitelist only. Never clear recent locations, documents or the whole domain.
-    public func reset() { for key in Array(Self.initial.keys) + Self.exportKeys { defaults.removeObject(forKey: key) } }
+    public func reset() { for key in Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey] { defaults.removeObject(forKey: key) } }
     public func text(_ chinese: String, _ english: String) -> String { self.english ? english : chinese }
     @discardableResult public func set(_ key: String, _ value: Any) -> Bool {
         guard Self.accepts(key, value) else { return false }; defaults.set(value, forKey: key); return true

@@ -87,7 +87,7 @@ Ordinary remote images, scripts and fonts referenced by documents are not loaded
 
 Images are stored locally by default. Only after you explicitly configure S3-compatible storage does Markfine access that service to upload and retrieve images.
 
-S3 credentials are stored in the system Keychain and are not exposed to the web-based editing layer. Apart from this explicitly configured image transfer, the client does not proactively call external network APIs.
+S3 credentials are stored in the system Keychain and are not exposed to the web-based editing layer. The app works offline by default and contacts a service only for a network feature you use or enable.
 
 ## Platform and current status
 
