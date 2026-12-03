@@ -89,8 +89,8 @@ const guide = [
     '通过“文件 → 导出…”或 ⇧⌘E 导出 PDF／Word。默认使用首选项的阅读行间距和中英文字体；成功导出后，PDF 和 Word 分别记住调整过的排版。可在导出面板恢复跟随首选项。PDF 包含可跳转的标题书签，Word 保留标题导航层级；单独一行的图片居中且不缩进。⌘P 打开打印面板。点击导出成功的系统通知可在 Finder 显示文件。',
     'Choose File → Export or press ⇧⌘E to export PDF or Word. Defaults use the reading spacing and Chinese / English fonts from Preferences. PDF and Word remember adjusted layouts separately after a successful export; use Follow Preferences in the export panel to restore the defaults. PDF has navigable heading bookmarks; Word retains heading levels. Images on their own line are centered without indentation. Press ⌘P to print. Click a successful export notification to reveal the file in Finder.'],
   ['Finder 快速查看', 'Finder Quick Look',
-    '在 Finder 选中 Markdown 文件并按空格，可通过 Markfine 扩展查看离线排版。Mermaid 显示源码；系统不允许读取的本地图片显示占位，远程图片不会自动加载。macOS 选择可用扩展，必要时可在系统设置中检查快速查看扩展。',
-    'Select a Markdown file in Finder and press Space to view its offline formatting with the Markfine extension. Mermaid appears as source; local images unavailable to the system show placeholders, and remote images are not loaded automatically. macOS chooses the extension; check Quick Look extensions in System Settings if needed.'],
+    '在 Finder 选中 Markdown 文件并按空格，可通过 Markfine 扩展查看离线排版。Mermaid 直接显示源码；无法加载的图片只显示原文中的替代文字。macOS 选择可用扩展，必要时可在系统设置中检查快速查看扩展。',
+    'Select a Markdown file in Finder and press Space to preview it offline with the Markfine extension. Mermaid appears as source without an added label. Images that cannot load show only the author’s alt text. macOS chooses the extension; check Quick Look extensions in System Settings if needed.'],
   ['隐私与日志', 'Privacy and logs',
     '文档编辑、图表和导出在本机处理。配置 S3 后，图片传输使用指定的存储服务。错误日志仅记录本机运行事件及错误类型。Markfine 菜单中的“缓存清理…”可查看并清理应用运行数据，S3 凭据可在图片与存储设置中单独删除。',
     'Editing, diagrams and export are processed locally. After S3 is configured, image transfers use the specified storage service. Error logs contain only local runtime events and error types. Use Clear App Data in the Markfine menu to review and remove runtime data, and remove S3 credentials separately in Images & Storage.']

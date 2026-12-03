@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 private enum PreviewFailure: Error { case unavailable, invalidText, tooLarge, renderFailed }
 
 /// Quick Look grants access to the selected document, not its parent. Attempt only
-/// document-local, non-symlink images and retain an inert placeholder on denial.
+/// document-local, non-symlink images. On denial the renderer shows only the author's alt text.
 private final class PreviewImages {
     private let parent: URL
     private var bytes = 0
@@ -87,16 +87,15 @@ private enum PreviewPage {
         let load: @convention(block) (String) -> String? = { images.read($0) }
         context.setObject(load, forKeyedSubscript: "markfineQuickLookImage" as NSString)
         context.evaluateScript(script)
-        let english = !(Locale.preferredLanguages.first?.hasPrefix("zh") ?? false)
         guard context.exception == nil, let render = context.objectForKeyedSubscript("markfineQuickLookRender"),
-              !render.isUndefined, let html = render.call(withArguments: [source, english])?.toString(),
+              !render.isUndefined, let html = render.call(withArguments: [source])?.toString(),
               context.exception == nil, html.utf8.count <= 48 * 1_048_576 else { throw PreviewFailure.renderFailed }
         let page = """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
-        :root{color-scheme:light dark}body{margin:0;background:#f7f3e7;color:#303b34;font:16px/1.75 -apple-system,BlinkMacSystemFont,sans-serif;overflow-wrap:anywhere}article{max-width:780px;margin:0 auto;padding:36px 42px 80px}h1,h2,h3,h4,h5,h6{line-height:1.35;margin:1.3em 0 .5em}p{margin:.65em 0}a{color:#466c55}blockquote{border-left:3px solid #c3c6b9;margin-left:0;padding-left:18px;color:#68746a}pre{overflow:auto;padding:14px;background:#ece7db;border-radius:6px}code{font:0.9em Menlo,monospace;background:#e8e2d5;border-radius:3px}pre code{background:none}table{border-collapse:collapse;max-width:100%;display:block;overflow:auto}th,td{border:1px solid #d0d0c4;padding:7px 12px}th{background:#eae5d8}img{max-width:100%;height:auto}.image-placeholder,.diagram-source small{color:#727b72;font-size:13px}input{pointer-events:none}hr{border:0;border-top:1px solid #d0d0c4}
-        @media(prefers-color-scheme:dark){body{background:#1a1e1b;color:#e2e8e0}pre,code,th{background:#303831}blockquote,.image-placeholder,.diagram-source small{color:#a4b3a7}th,td{border-color:#59665b}a{color:#a4d3af}}
+        :root{color-scheme:light dark}body{margin:0;background:#f7f3e7;color:#303b34;font:16px/1.75 -apple-system,BlinkMacSystemFont,sans-serif;overflow-wrap:anywhere}article{max-width:780px;margin:0 auto;padding:36px 42px 80px}h1,h2,h3,h4,h5,h6{line-height:1.35;margin:1.3em 0 .5em}p{margin:.65em 0}a{color:#466c55}blockquote{border-left:3px solid #c3c6b9;margin-left:0;padding-left:18px;color:#68746a}pre{overflow:auto;padding:14px;background:#ece7db;border-radius:6px}code{font:0.9em Menlo,monospace;background:#e8e2d5;border-radius:3px}pre code{background:none}table{border-collapse:collapse;max-width:100%;display:block;overflow:auto}th,td{border:1px solid #d0d0c4;padding:7px 12px}th{background:#eae5d8}img{max-width:100%;height:auto}input{pointer-events:none}hr{border:0;border-top:1px solid #d0d0c4}
+        @media(prefers-color-scheme:dark){body{background:#1a1e1b;color:#e2e8e0}pre,code,th{background:#303831}blockquote{color:#a4b3a7}th,td{border-color:#59665b}a{color:#a4d3af}}
         </style></head><body><article>\(html)</article></body></html>
         """
         return Data(page.utf8)

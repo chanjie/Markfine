@@ -55,7 +55,7 @@ Open a diagram in a larger view, zoom it independently and drag to explore witho
 
 ### Export and Quick Look
 
-PDF exports include expandable, navigable heading bookmarks; Word exports retain heading levels for navigation. The bundled Finder extension can show formatted Markdown when you press Space. Mermaid appears as source, and local images depend on system access.
+PDF exports include expandable, navigable heading bookmarks; Word exports retain heading levels for navigation. The bundled Finder extension can show formatted Markdown when you press Space. Mermaid appears as source without an added label; images that cannot load show only the author’s alt text.
 
 Exports default to the reading line spacing and Chinese / English fonts from Preferences. PDF and Word remember adjusted layouts separately after a successful export, and can be restored to follow Preferences.
 
