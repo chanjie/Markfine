@@ -278,7 +278,10 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     if (item?.name === 'ListItem') { activeFrom = item.from; activeTo = item.to; }
     else { const line = state.doc.lineAt(position); activeFrom = line.from; activeTo = line.to; }
   }
-  const muted = (from: number, to: number) => focus && (active.name === 'Document' ? !(position >= from && position <= to) : (to < activeFrom || from > activeTo));
+  const muted = (from: number, to: number) => focus &&
+    (active.name === 'Document' ? position < from || position > to : to < activeFrom || from > activeTo) &&
+    // Native selection is painted inside each line, so line opacity also dims its highlight.
+    !state.selection.ranges.some(range => !range.empty && range.from <= to && range.to > from);
   const lines = new Map<number, Set<string>>();
   const lineAttributes = new Map<number, Record<string, string>>();
   const lineClass = (from: number, to: number, className: string) => {
