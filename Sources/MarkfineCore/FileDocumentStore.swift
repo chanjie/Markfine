@@ -29,6 +29,12 @@ public struct FileDocumentLoad: Sendable {
     /// nil means activate the existing editor; never reload its live content/history.
     public let markdown: String?
 }
+/// A verified ordinary file that cannot be decoded as text. Used only by the
+/// client's unsupported-file preview; it does not register an editable document.
+public struct UnsupportedTextFile: Error, Sendable {
+    public let url: URL
+    public let identity: FileIdentity
+}
 
 public struct FileSaveRequest: Sendable {
     public let documentID: String
@@ -146,10 +152,20 @@ public actor FileDocumentStore {
                                observation: FirstTargetObservation(stamp: file?.stamp, parent: directory.identity))
     }
 
-    public func open(_ selectedURL: URL, expectedIdentity: FileIdentity? = nil) throws -> FileDocumentLoad {
+    public func open(_ selectedURL: URL, expectedIdentity: FileIdentity? = nil, expectedLink: OpenLinkDestination? = nil,
+                     reportUnsupported: Bool = false) throws -> FileDocumentLoad {
+        try expectedLink?.verify()
         let url = try Self.canonical(selectedURL)
+        let identity = expectedLink?.matchedIdentity ?? expectedIdentity
+        if let expectedLink {
+            guard expectedLink.url.path == url.path, identity != nil else { throw FileStoreFailure.externalChange }
+        }
         // An externally replaced/missing path still belongs to its open editor. Never reload it.
         if let existing = records.values.first(where: { $0.url == url }) {
+            if let identity {
+                guard existing.baseline?.file == identity, ExternalLink.matchesFile(url, identity: identity) else { throw FileStoreFailure.externalChange }
+            }
+            if let parent = expectedLink?.parentIdentity, existing.baseline?.parent != parent { throw FileStoreFailure.externalChange }
             return FileDocumentLoad(document: existing.metadata, markdown: nil)
         }
         // NSFileCoordinator itself performs a blocking open before its accessor. Reject special
@@ -158,12 +174,18 @@ public actor FileDocumentStore {
         let loaded: (DiskStamp, String, TextFileEncoding) = try Self.coordinatedRead(url) { coordinated in
             guard coordinated == url else { throw FileStoreFailure.externalChange }
             let directory = try PinnedDirectory(url.deletingLastPathComponent())
-            guard let file = try ReadFile(directory: directory, name: url.lastPathComponent, allowMissing: false, expectedIdentity: expectedIdentity) else {
+            if let parent = expectedLink?.parentIdentity, parent != directory.identity { throw FileStoreFailure.externalChange }
+            guard let file = try ReadFile(directory: directory, name: url.lastPathComponent, allowMissing: false, expectedIdentity: identity) else {
                 throw FileStoreFailure.externalChange
             }
-            let (markdown, encoding) = try TextFileEncoding.decode(file.data)
             try directory.verifyLocation()
-            return (file.stamp, markdown, encoding)
+            try expectedLink?.verify()
+            do {
+                let (markdown, encoding) = try TextFileEncoding.decode(file.data)
+                return (file.stamp, markdown, encoding)
+            } catch let failure as FileStoreFailure where reportUnsupported && !TextDocument.isMarkdown(url) && (failure == .notText || failure == .invalidUTF8) {
+                throw UnsupportedTextFile(url: url, identity: file.stamp.file)
+            }
         }
         if let existing = records.values.first(where: { $0.baseline?.file == loaded.0.file }) {
             return FileDocumentLoad(document: existing.metadata, markdown: nil)

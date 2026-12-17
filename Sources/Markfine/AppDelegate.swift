@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKScriptMessageHandler {
     private let resources: EditorResources
     private let sessionID = UUID().uuidString
     private let capability = UUID().uuidString + UUID().uuidString
@@ -22,7 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var runtime: RuntimeDataStore!
     private var recentMenu: NSMenu?
     private var latestWorkspaceRequest: String?
+    private var latestLinkSourceID: String?
     private var unsupportedFiles: [String: URL] = [:]
+    private var unsupportedIdentities: [String: FileIdentity] = [:]
     private var images: ImageStore!
     private var gate: BridgeGate { BridgeGate(sessionID: sessionID, capability: capability, documentIDs: Set(documents.keys).union(unsupportedFiles.keys)) }
     private var documents: [String: FileDocumentMetadata] = [:]
@@ -311,9 +313,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let view = menu("显示")
         add("显示／隐藏目录", key: "l", modifiers: [.command, .shift], action: "toggleOutline", to: view)
         add("阅读／编辑模式", key: "r", modifiers: [.command, .shift], action: "toggleReading", to: view)
-        add("源码模式", key: "/", action: "toggleSource", to: view)
-        add(settings.text("专注模式", "Focus Mode"), key: "", action: "toggleFocus", to: view)
+        add(settings.text("所见即所得／源代码", "Live Editing / Source"), key: "/", action: "toggleSource", to: view)
+        add(settings.text("专注编辑", "Focus Editing"), key: "", action: "toggleFocus", to: view)
         view.items.last?.state = preferences["focusMode"] as? Bool == true ? .on : .off
+        add(settings.text("在文件树中定位当前文件", "Reveal Current File in File Tree"), key: "", action: "locateWorkspaceFile", to: view)
         add("显示／隐藏行号", key: "n", modifiers: [.command, .shift], action: "toggleLineNumbers", to: view)
         view.addItem(.separator())
         add("放大内容", key: "=", action: "zoomIn", to: view)
@@ -333,6 +336,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func add(_ title: String, key: String, modifiers: NSEvent.ModifierFlags = .command, action: String, to menu: NSMenu) {
         let item = NSMenuItem(title: l(title), action: #selector(menuCommand(_:)), keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers; item.target = self; item.representedObject = action; menu.addItem(item)
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let active = activeDocumentID.flatMap { documents[$0] }
+        switch item.representedObject as? String {
+        case "toggleReading": return active != nil && (readingEnabled || pasteTask == nil)
+        case "toggleSource", "toggleFocus": return !readingEnabled && active?.isMarkdown == true
+        case "locateWorkspaceFile":
+            return !readingEnabled && activeImageRoot != nil && (active?.url != nil || activeDocumentID.flatMap { unsupportedIdentities[$0] } != nil)
+        default: return true
+        }
     }
     @objc private func menuCommand(_ item: NSMenuItem) {
         if let url = item.representedObject as? URL { openRecent(url); return }
@@ -542,12 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
     private func setReadingMode(_ enabled: Bool) {
         readingEnabled = enabled
-        guard let window else { return }
         // Keep one native content geometry for the lifetime of the window. AppKit handles
         // title-bar gestures and system double-click settings in both presentation modes.
-        window.titleVisibility = enabled ? .hidden : .visible
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = false }
-        window.standardWindowButton(.documentIconButton)?.isHidden = enabled
         updateBackground()
     }
     private func updateBackground() {
@@ -558,23 +567,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.underPageBackgroundColor = windowPaper.solidBackground(theme: theme) // WK's page fallback cannot use a pattern.
     }
     private func openLink(_ command: [String: Any]) {
-        guard let id = command["documentID"] as? String, let metadata = documents[id], let href = command["href"] as? String, let request = command["requestID"] as? String else { return }
+        guard let id = command["documentID"] as? String, id == activeDocumentID, closeRequest == nil,
+              let metadata = documents[id], let href = command["href"] as? String,
+              let request = command["requestID"] as? String else { return }
+        latestWorkspaceRequest = request
+        latestLinkSourceID = id
+        let complete = settings.completeLocalLinkSuffix
+        Task { @MainActor in
+            await followLink(href, metadata: metadata, request: request, completeSuffix: complete)
+        }
+    }
+    private func followLink(_ href: String, metadata: FileDocumentMetadata, request: String, completeSuffix: Bool) async {
+        func isCurrent() -> Bool {
+            latestWorkspaceRequest == request && activeDocumentID == metadata.id && documents[metadata.id] == metadata && closeRequest == nil
+        }
         do {
-            let target = try ExternalLink.destination(href, documentURL: metadata.url, forTextEditing: true)
+            let resolved = try await Task.detached(priority: .userInitiated) {
+                try ExternalLink.openingDestination(href, documentURL: metadata.url, parentIdentity: metadata.parentIdentity, completeSuffix: completeSuffix)
+            }.value
+            guard isCurrent() else { return }
+            let target = resolved.url
             if target.isFileURL {
                 let values = try target.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey, .contentTypeKey])
                 guard values.isRegularFile == true, values.isPackage != true else { throw ExternalLinkFailure.executable }
                 if TextDocument.isKnownText(target) || values.contentType?.conforms(to: .text) == true {
                     let fragment = WorkspaceStore.isMarkdown(target) ? URLComponents(url: target, resolvingAgainstBaseURL: false)?.percentEncodedFragment : nil
-                    latestWorkspaceRequest = request
-                    Task { @MainActor in await openLocation(URL(fileURLWithPath: target.path), requestID: request, fragment: fragment) }
+                    await openLocation(URL(fileURLWithPath: target.path), requestID: request, fragment: fragment,
+                                       expectedLink: resolved)
                     return
                 }
                 guard values.contentType?.conforms(to: .executable) != true else { throw ExternalLinkFailure.executable }
-                _ = try ExternalLink.destination(href, documentURL: metadata.url)
+                _ = try ExternalLink.destination(target.absoluteString, documentURL: nil)
+                try await Task.detached(priority: .userInitiated) { try resolved.verify() }.value
+                guard isCurrent() else { return }
+                if let identity = resolved.matchedIdentity, !ExternalLink.matchesFile(target, identity: identity) {
+                    throw ExternalLinkFailure.directoryChanged
+                }
             }
             if !NSWorkspace.shared.open(target) { throw ExternalLinkFailure.unavailable }
-        } catch { record("externalLinkRejected", error, level: "warning"); notice(settings.text("无法打开链接：文件不存在、路径无效或目标不安全。", "Cannot open link: the file is missing, the path is invalid, or the destination is unsafe.")) }
+        } catch {
+            guard isCurrent() else { return }
+            record("externalLinkRejected", error, level: "warning")
+            emit(["kind": "openFailed", "openRequestID": request])
+            notice(linkFailureMessage(error))
+        }
+    }
+    private func linkFailureMessage(_ error: Error) -> String {
+        switch error as? ExternalLinkFailure {
+        case .missing: return settings.text("无法打开链接：文件不存在。", "Cannot open link: the file does not exist.")
+        case .inaccessible: return settings.text("无法打开链接：无法读取目标目录。", "Cannot open link: the target folder is inaccessible.")
+        case .directoryChanged: return settings.text("无法打开链接：目录或文件已改变。", "Cannot open link: the folder or file has changed.")
+        case .unsavedRelativePath: return settings.text("请先保存当前文档，再打开相对链接。", "Save this document before opening a relative link.")
+        case .ambiguous(let names): return settings.text("找到多个同名文件，请在链接中写明后缀：", "Multiple files match. Specify the extension in the link: ") + names.joined(separator: " · ")
+        default:
+            if error as? FileStoreFailure == .externalChange {
+                return settings.text("无法打开链接：文件已改变，现有编辑已保留。", "Cannot open link: the file has changed. Existing edits have been retained.")
+            }
+            return settings.text("无法打开链接：路径无效或目标不安全。", "Cannot open link: the path is invalid or the destination is unsafe.")
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -697,19 +747,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if missing, let entry = recentIDs.first(where: { $0.value == url }) { payload["entryID"] = entry.key }
         emit(payload)
     }
-    private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false) async {
+    private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false, expectedLink: OpenLinkDestination? = nil) async {
         guard closeRequest == nil else { return }
         let intendedHome = homeRevision
         opening += 1; defer { opening -= 1 }
-        await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome) }
+        await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome, expectedLink: expectedLink) }
     }
-    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool, intendedHome: UUID) async {
+    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool, intendedHome: UUID, expectedLink: OpenLinkDestination?) async {
         guard closeRequest == nil else { return }
         do {
             if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
             guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost", url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { throw FileStoreFailure.invalidURL }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isPackageKey])
             if values.isDirectory == true && values.isPackage != true {
+                guard expectedLink == nil, workspaceEntry == nil else { throw WorkspaceFailure.stale }
                 latestWorkspaceRequest = nil
                 let snapshot = try await workspace.open(url)
                 let root = await workspace.imageRoot()
@@ -722,22 +773,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             }
             guard values.isRegularFile == true, values.isPackage != true else { throw WorkspaceFailure.unavailable }
             do {
-                let loaded = try await store.open(url, expectedIdentity: workspaceEntry?.identity)
-                if let entry = workspaceEntry, loaded.markdown != nil {
+                let loaded = try await store.open(url, expectedIdentity: workspaceEntry?.identity, expectedLink: expectedLink, reportUnsupported: true)
+                if let entry = workspaceEntry {
                     do {
                         guard let identity = loaded.document.identity else { throw WorkspaceFailure.stale }
                         try await workspace.verifyFile(entry.id, generation: entry.generation, identity: identity)
                     } catch { if loaded.markdown != nil { try? await store.closeDocument(loaded.document.id) }; throw error }
                 }
-                if !requestID.isEmpty && (latestWorkspaceRequest != requestID || loaded.document.url?.path != url.standardizedFileURL.path) {
+                if !requestID.isEmpty && (latestWorkspaceRequest != requestID || loaded.document.url?.path != url.standardizedFileURL.resolvingSymlinksInPath().path) {
                     if loaded.markdown != nil { try? await store.closeDocument(loaded.document.id) }; return
                 }
                 try await register(loaded, preview: preview, openRequestID: requestID, fragment: fragment)
-            } catch let failure as FileStoreFailure where !WorkspaceStore.isMarkdown(url) && (failure == .notText || failure == .invalidUTF8) {
-                let existing = unsupportedFiles.first { $0.value.standardizedFileURL == url.standardizedFileURL }?.key
-                let id = existing ?? UUID().uuidString; unsupportedFiles[id] = url; states[id] = (0, false, false)
+            } catch let unsupported as UnsupportedTextFile {
+                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+                let existing = unsupportedFiles.first { $0.value == unsupported.url }?.key
+                let id = existing ?? UUID().uuidString
+                if let entry = workspaceEntry {
+                    try await workspace.verifyFile(entry.id, generation: entry.generation, identity: entry.identity)
+                }
+                guard ExternalLink.matchesFile(unsupported.url, identity: unsupported.identity) else { throw WorkspaceFailure.stale }
+                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+                unsupportedIdentities[id] = unsupported.identity
+                unsupportedFiles[id] = unsupported.url; states[id] = (0, false, false)
                 if existing != nil { _ = try await deliver(["kind": "activate", "documentID": id, "openRequestID": requestID]) }
-                else { _ = try await deliver(["kind": "load", "documentID": id, "title": url.lastPathComponent, "path": url.path, "markdown": "", "unsupported": true, "preview": true, "openRequestID": requestID]) }
+                else { _ = try await deliver(["kind": "load", "documentID": id, "title": unsupported.url.lastPathComponent, "path": unsupported.url.path, "markdown": "", "unsupported": true, "preview": true, "openRequestID": requestID]) }
             }
             recent.note(url, fromWorkspace: workspaceEntry != nil); updateRecentMenu()
         } catch {
@@ -745,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if fromRecent { recentOpenFailure(url); return }
             if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
             if !requestID.isEmpty { emit(["kind": "openFailed", "openRequestID": requestID]) }
-            notice(settings.text("无法打开文件或文件夹：", "Cannot open file or folder: ") + l(String(describing: error)))
+            notice(expectedLink != nil ? linkFailureMessage(error) : settings.text("无法打开文件或文件夹：", "Cannot open file or folder: ") + l(String(describing: error)))
         }
     }
     private func workspaceChildren(_ command: [String: Any]) async {
@@ -754,6 +813,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entries))
             emit(["kind": "workspaceChildren", "folderID": command["folderID"]!, "generation": command["generation"]!, "requestID": command["requestID"]!, "entries": value])
         } catch { record("workspaceReadFailure", error); emit(["kind": "workspaceChildren", "folderID": command["folderID"]!, "generation": command["generation"]!, "requestID": command["requestID"]!, "entries": [], "error": settings.text("目录不可用或已改变", "Folder unavailable or changed")]) }
+    }
+    private func workspaceRoute(_ command: [String: Any]) async {
+        let id = command["documentID"] as! String
+        let generation = command["generation"] as! String
+        var reply: [String: Any] = ["kind": "workspaceRoute", "documentID": id, "generation": generation,
+                                    "requestID": command["requestID"]!, "outcome": "outside"]
+        if let url = documents[id]?.url ?? unsupportedFiles[id],
+           let identity = documents[id]?.identity ?? unsupportedIdentities[id] {
+            do {
+                let route = try await workspace.route(to: WorkspaceFileSelection(url: url, identity: identity),
+                                                      generation: generation, showAll: command["showAll"] as! Bool, reveal: command["reveal"] as! Bool)
+                reply["route"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route))
+                reply["outcome"] = "success"
+            } catch WorkspaceRouteFailure.outside { reply["outcome"] = "outside" }
+            catch WorkspaceRouteFailure.filtered { reply["outcome"] = "filtered" }
+            catch { reply["outcome"] = "unavailable" }
+        }
+        emit(reply)
     }
     private func openWorkspaceEntry(_ command: [String: Any]) async {
         let request = command["requestID"] as! String
@@ -1002,7 +1079,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         var approved = false
         if !saving.contains(id), !outputController.busy, !savingDiagram, pasteTask?.documentID != id, !copying.contains(id), states[id]?.revision == revision, states[id]?.pending == false {
             do {
-                if unsupportedFiles[id] != nil { unsupportedFiles[id] = nil }
+                if unsupportedFiles[id] != nil { unsupportedFiles[id] = nil; unsupportedIdentities[id] = nil }
                 else { try await store.closeDocument(id); rememberClosedPosition(id) }
                 let revision = imageRevisions.removeValue(forKey: id)
                 temporaryImageAccess[id] = nil; documents[id] = nil; states[id] = nil; pendingPositions[id] = nil
@@ -1033,7 +1110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 for id in ids { rememberClosedPosition(id) }; pendingPositions.removeAll()
                 let revisions = Array(imageRevisions.values); imageRevisions.removeAll(); temporaryImageAccess.removeAll()
                 for revision in revisions { await ordinaryRemoteImages.discard(revision: revision) }
-                await images.finish(); documents.removeAll(); unsupportedFiles.removeAll(); states.removeAll()
+                await images.finish(); documents.removeAll(); unsupportedFiles.removeAll(); unsupportedIdentities.removeAll(); states.removeAll()
             } catch { record("documentCloseAllFailure", error); permitted = false; notice(l(String(describing: error))) }
         }
         let terminating = closeRequest?.terminating ?? request.terminating
@@ -1088,7 +1165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             case "new": Task { @MainActor in await createDocument() }
             case "open": Task { @MainActor in await chooseOpen() }
             case "openRecent": if let url = recentIDs[command["entryID"] as! String] { openRecent(url) }
-            case "home": latestWorkspaceRequest = nil; homeRevision = UUID(); activeDocumentID = nil; updateWindowTitle()
+            case "home": latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID(); activeDocumentID = nil; updateWindowTitle()
             case "removeRecent":
                 let ids = command["entryIDs"] as! [String]
                 guard ids.allSatisfy({ recentIDs[$0] != nil }) else { throw BridgeFailure.unauthorized }
@@ -1102,6 +1179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             case "diagnostic": record("editor." + (command["event"] as! String))
             case "closeEmptyWindow": if documents.isEmpty && unsupportedFiles.isEmpty && initialLoadFinished { requestCloseAll(terminating: false) }
             case "workspaceChildren": Task { @MainActor in await workspaceChildren(command) }
+            case "workspaceRoute": Task { @MainActor in await workspaceRoute(command) }
             case "workspaceMetadata": Task { @MainActor in
                 var dates: [String: Double] = [:]
                 do { dates = try await workspace.modificationDates(command["entryIDs"] as! [String], generation: command["generation"] as! String) }
@@ -1109,7 +1187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 emit(["kind": "workspaceMetadata", "generation": command["generation"]!, "requestID": command["requestID"]!, "dates": dates])
             }
             case "openWorkspaceEntry":
-                latestWorkspaceRequest = command["requestID"] as? String
+                latestWorkspaceRequest = command["requestID"] as? String; latestLinkSourceID = nil
                 Task { @MainActor in await openWorkspaceEntry(command) }
             case "openUnsupported":
                 if let url = unsupportedFiles[command["documentID"] as! String] {
@@ -1150,7 +1228,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 guard revision >= (states[id]?.revision ?? 0) else { throw BridgeFailure.malformed }
                 states[id] = (revision, command["dirty"] as! Bool, command["pending"] as! Bool)
                 updateWindowTitle()
-            case "activeDocument": activeDocumentID = command["documentID"] as? String; updateWindowTitle()
+            case "activeDocument":
+                activeDocumentID = command["documentID"] as? String
+                if let linkSource = latestLinkSourceID, linkSource != activeDocumentID {
+                    latestWorkspaceRequest = nil; latestLinkSourceID = nil
+                }
+                updateWindowTitle()
             case "closeDocument": Task { @MainActor in await closeDocument(command) }
             case "closeAllResult": Task { @MainActor in await finishCloseAll(command) }
             case "paste": startPaste(command)
@@ -1183,7 +1266,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let unsupported = activeDocumentID.flatMap { unsupportedFiles[$0] }
         window?.title = metadata.map { $0.url == nil ? l("未命名") : $0.title } ?? unsupported?.lastPathComponent ?? ""
         window?.representedURL = metadata?.url ?? unsupported
-        window?.standardWindowButton(.documentIconButton)?.isHidden = readingEnabled
         window?.isDocumentEdited = activeDocumentID.flatMap { states[$0]?.dirty } ?? false
     }
     private func emit(_ fields: [String: Any]) {

@@ -29,6 +29,7 @@ public struct BridgeGate {
         case "loadImages": fields = ["documentID", "scope", "sources"]
         case "workspaceChildren": fields = ["folderID", "generation", "showAll", "requestID"]
         case "workspaceMetadata": fields = ["entryIDs", "generation", "requestID"]
+        case "workspaceRoute": fields = ["documentID", "generation", "requestID", "showAll", "reveal"]
         case "openWorkspaceEntry": fields = ["entryID", "generation", "requestID"]
         case "openRecent": fields = ["entryID"]
         case "removeRecent": fields = ["entryIDs"]
@@ -115,6 +116,7 @@ public struct BridgeGate {
             guard let id = object[name] as? String, UUID(uuidString: id) != nil else { throw BridgeFailure.malformed }
         }
         if kind == "workspaceChildren", !boolean(object["showAll"]) { throw BridgeFailure.malformed }
+        if kind == "workspaceRoute", !(boolean(object["showAll"]) && boolean(object["reveal"])) { throw BridgeFailure.malformed }
         if kind == "workspaceMetadata" {
             guard let ids = object["entryIDs"] as? [String], ids.count <= 4096, ids.allSatisfy({ UUID(uuidString: $0) != nil }) else { throw BridgeFailure.malformed }
         }

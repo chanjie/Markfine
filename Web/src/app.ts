@@ -14,7 +14,7 @@ import { newID } from './protocol';
 import { documentOutline, type OutlineHeading } from './outline';
 import { bodyLineHeight, editingLineHeight, defaultApplicationPreferences, normalizePreferences, preferencesEffect, sourceModeEffect } from './editor-preferences';
 import { formatContext } from './format-context';
-import { tableComposing, tableHasFocus, focusTableSelection, navigateTable, deleteTableCell,tableCopySelection,tableHasRange,tableCellSelection,tableOwnsSelection,formatTableSelection,tableRows } from './table-editor';
+import { tableComposing, tableHasFocus, focusTableSelection, navigateTable, deleteTableCell,tableCopySelection,tableHasRange,tableCellSelection,tableOwnsSelection,formatTableSelection,tableRows,tableTextViews } from './table-editor';
 import { tableConstruction } from './markdown-input-state';
 import { sourceTableTab, sourceTableContextMenu } from './table-construction';
 import { renderDocument, configureImagePolicy, configureImageSources, clearImagePolicy, rememberImageFailure,
@@ -31,6 +31,7 @@ import { diagramPNG } from './diagram-png';
 import { replaceablePreview } from './preview-state';
 import { tabLabel, closeTargets, showTabMenu, installReadingTabs, installTabLabelMotion, pathTooltip, type TabCloseScope } from './tab-navigation';
 import { SearchHighlights } from './search-highlights';
+import { readingMatchRange } from './reading-search';
 import { CopyHighlight } from './copy-highlight';
 import { exportHTML } from './document-output';
 import { fileIcon, fileKind } from './file-icons';
@@ -135,7 +136,7 @@ export class EditorApplication {
   private resumeTimer = 0;
   private findGeneration = 0;
   private pendingMatch?: { view: EditorView; position: number; run: () => void };
-  private findOffset = 0;
+  private readingMatch?: { from: number; to: number };
   private searchRoom = 0;
   private readonly highlights = new SearchHighlights(() => byID(this.reading ? 'reader-content' : 'editor'));
   private readonly copyHighlight = new CopyHighlight();
@@ -145,7 +146,7 @@ export class EditorApplication {
   private readonly imageReferences = new WeakMap<Text, string[]>();
   private imageReferenceTimer = 0;
   private blockedImageReferences?: { id: string; doc: Text; stamp: string; local: string[]; remote: string[] };
-  private readonly documentTransition = new DocumentTransition(byID('main'), byID('document-title'));
+  private readonly documentTransition = new DocumentTransition(byID('main'));
   private readonly imageControls=new ImageControls({
     source:id=>this.documents.get(id)?.state.doc.toString(),
     canEdit:id=>!this.reading&&this.canCopyImage(id),
@@ -156,7 +157,8 @@ export class EditorApplication {
     measure:()=>this.view?.requestMeasure()
   });
   private readonly workspaceBrowser = new WorkspaceBrowser((kind, fields) => this.post(kind, fields), (entry, generation, pin) => this.openWorkspaceFile(entry, generation, pin),
-    value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); }, () => {});
+    value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); },
+    () => this.setFilesHidden(false), message => this.setNotice(message));
 
   constructor() {
     byID('editor').addEventListener('editor-toggle-source', () => this.command('toggleSource'));
@@ -211,9 +213,12 @@ export class EditorApplication {
       lastEdge = edge;
     });
     workspace.addEventListener('pointerleave', () => { lastEdge = undefined; });
-    byID('toggle-reading').onclick = () => this.setReading(!this.reading);
-    byID('exit-reading').onclick = () => this.setReading(false);
-    byID('toggle-source').onclick = () => this.toggleSource();
+    byID('toggle-reading').onclick = () => this.command('toggleReading');
+    byID('show-visual').onclick = () => this.setSourceEditing(false);
+    byID('toggle-source').onclick = () => this.setSourceEditing(true);
+    byID('toggle-focus').onclick = () => this.command('toggleFocus');
+    byID('locate-file').onmousedown = event => { if (event.button === 0) event.preventDefault(); };
+    byID('locate-file').onclick = () => this.command('locateWorkspaceFile');
     byID('move-outline').onclick = () => { const side = this.preferences.outlineSide === 'left' ? 'right' : 'left'; this.applyPreferences({ outlineSide: side }); this.persistPreference('outlineSide', side); };
     byID('move-files').onclick = () => { const side = this.preferences.filesSide === 'left' ? 'right' : 'left'; this.applyPreferences({ filesSide: side }); this.persistPreference('filesSide', side); };
     installReadingTabs(byID('tab-strip'), byID('tabs-trigger'));
@@ -226,7 +231,6 @@ export class EditorApplication {
       button.onclick = () => { this.zoomBy(percent / 100 / this.zoom); byID('zoom-menu').hidden = true; byID('zoom-button').setAttribute('aria-expanded', 'false'); }; byID('zoom-menu').append(button);
     }
     document.addEventListener('pointerdown', event => { if (!(event.target instanceof Element && event.target.closest('.zoom-control'))) { byID('zoom-menu').hidden = true; byID('zoom-button').setAttribute('aria-expanded', 'false'); } });
-    byID('document-title').onclick = () => this.setReading(false);
     installScrollIndicators();
     const resize = (side: 'left' | 'right', width: number, persist: boolean) => {
       const key = side === 'left' ? 'leftWidth' : 'rightWidth'; this.preferences[key] = Math.max(180, Math.min(360, width)); this.applyLayout();
@@ -270,6 +274,7 @@ export class EditorApplication {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
           this.composing() || this.closing || !this.view || !(event.target instanceof Element) ||
           !event.target.closest('img[data-image-source],.image-placeholder[data-image-source]')) return;
+      this.imageControls.select(event.target);
       if (activateImageSource(this.view, event.target)) { event.preventDefault(); event.stopPropagation(); }
     }, true);
     byID('editor').addEventListener('pointerdown', event => {
@@ -364,7 +369,7 @@ export class EditorApplication {
       if (event.key === 'Escape' && !byID('find-panel').hidden) { event.preventDefault(); this.hideFind(); return; }
       if (event.key === 'Escape' && !byID('zoom-menu').hidden) { byID('zoom-menu').hidden = true; byID('zoom-button').setAttribute('aria-expanded', 'false'); event.preventDefault(); return; }
       if (this.reading && !document.querySelector('dialog[open]') && !(event.target instanceof HTMLInputElement) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-        if (event.key === 'Escape') { event.preventDefault(); this.setReading(false); return; }
+        if (event.key === 'Escape') { event.preventDefault(); this.command('toggleReading'); return; }
         if (scrollReading(byID('reader'), event.key)) { this.positionJump++; this.findGeneration++; event.preventDefault(); return; }
       }
       if (event.ctrlKey && !event.metaKey && event.key === 'Tab') { event.preventDefault(); this.switchTab(event.shiftKey ? -1 : 1); }
@@ -646,7 +651,12 @@ export class EditorApplication {
     saves.serialize = text => serializeText(text, item.state.field(lineEndings));
     saves.initializeLineEndings(state.field(lineEndings).key);
     this.documents.set(id, item); item.unsubscribe = saves.subscribe(() => this.renderChrome());
-    if (stale) { this.stalePreviewIDs.add(id); return; }
+    if (stale) {
+      // A cancelled explicit link open may already have registered its document.
+      // Keep a fixed tab visible in the background; never strand a hidden one.
+      if (item.preview) this.stalePreviewIDs.add(id); else this.renderChrome();
+      return;
+    }
     if (!this.composing()) this.activateOpenedDocument(id, message.fragment, openRequest); else this.renderChrome();
     this.finishWorkspaceOpen(openRequest, id);
   }
@@ -654,18 +664,22 @@ export class EditorApplication {
   private activateOpenedDocument(id: string, fragment: unknown, request: string): void {
     const changed = !!this.active && this.activeID !== id;
     const linked = typeof fragment === 'string' || this.openRequests.get(request)?.link === true;
-    if (!this.activate(id)) return;
+    if (!this.activate(id, true)) return;
     const reveal = changed && linked ? this.documentTransition.begin() : () => {};
     if (typeof fragment === 'string') void this.navigateFragment(fragment, changed, reveal);
     else reveal();
   }
 
-  activate(id: string): boolean {
+  activate(id: string, fromOpen = false): boolean {
     if (this.composing()) { this.setNotice(t('请先完成当前中文组词', 'Finish the current input composition first')); return false; }
     const next = this.documents.get(id); if (!next) return false;
     if (next.closeLocked) return false;
     this.documentTransition.cancel();
     if (id === this.activeID) return true;
+    if (!fromOpen && this.openRequests.get(this.latestOpenRequest)?.link) {
+      this.latestOpenRequest = ''; this.openRequests.clear();
+    }
+    this.imageControls.select();
     this.resetToolReveals();
     this.copyHighlight.clear();
     this.copyFeedback('', this.copyFeedbackID); this.copyFeedbackID++;
@@ -679,6 +693,7 @@ export class EditorApplication {
       else { previous.scroll = scroll; previous.scrollLeft = this.view.scrollDOM.scrollLeft; }
     }
     this.activeID = id; this.homeVisible = false; this.restoreDocumentPanelState(id);
+    this.readingMatch = undefined;
     if (this.view) this.view.setState(next.state);
     else this.view = new EditorView({ state: next.state, parent: byID('editor') });
     this.view.scrollDOM.scrollLeft = next.scrollLeft ?? 0;
@@ -743,16 +758,25 @@ export class EditorApplication {
     if (this.composing()) return false;
     // A modal confirmation/help/diagram must not leave menu commands operating on the document behind it.
     if (document.querySelector('dialog[open]') && action !== 'close') return false;
-    if (action === 'toggleSource') { this.toggleSource(); return true; }
-    if (action === 'toggleReading') { this.setReading(!this.reading); return true; }
+    if (action === 'toggleSource') return this.setSourceEditing(!this.sourceEditing);
+    if (action === 'toggleReading') {
+      if (this.closing) return false;
+      this.setReading(!this.reading); return true;
+    }
     if (action === 'toggleLineNumbers') { this.applyPreferences({ lineNumbers: !this.preferences.lineNumbers }); this.persistPreference('lineNumbers', this.preferences.lineNumbers); return true; }
-    if (action === 'toggleFocus') { this.applyPreferences({ focusMode: !this.preferences.focusMode }); this.persistPreference('focusMode', this.preferences.focusMode); return true; }
+    if (action === 'toggleFocus') {
+      if (this.reading || this.closing || !this.active || this.active.textFile || this.active.unsupported) return false;
+      this.applyPreferences({ focusMode: !this.preferences.focusMode });
+      this.persistPreference('focusMode', this.preferences.focusMode);
+      return true;
+    }
     if (action === 'help') { showHelp(byID<HTMLDialogElement>('help-dialog')); return true; }
     if (action === 'userGuide') { showHelp(byID<HTMLDialogElement>('help-dialog'), true); return true; }
     if (action === 'imageLoadingHelp') { showHelp(byID<HTMLDialogElement>('help-dialog'), true, 'Image loading'); return true; }
     if (action === 'zoomIn' || action === 'zoomOut' || action === 'zoomReset') { this.zoomBy(action === 'zoomReset' ? 1 / this.zoom : action === 'zoomIn' ? 1.1 : 1 / 1.1); return true; }
     if (action === 'toggleOutline') { this.toggleOutline(); return true; }
     if (action === 'toggleFiles') { this.toggleFiles(); return true; }
+    if (action === 'locateWorkspaceFile') return !this.reading && !this.closing && this.workspaceBrowser.revealActiveFile();
     if (action === 'new' || action === 'open') {
       if (this.closing) return false; this.post(action); return true;
     }
@@ -808,6 +832,7 @@ export class EditorApplication {
 
   showFind(replace: boolean): void {
     if (!this.active || this.composing()) return;
+    if (byID('find-panel').hidden) this.readingMatch = undefined;
     byID('find-panel').hidden = false; document.body.classList.add('finding'); this.applyLayout(); this.setFindMode(replace);
     const selected = this.active.state.sliceDoc(this.active.state.selection.main.from, this.active.state.selection.main.to);
     if (selected && !selected.includes('\n')) byID<HTMLInputElement>('query').value = selected;
@@ -822,6 +847,7 @@ export class EditorApplication {
   }
   hideFind(): void {
     if (this.composing()) return;
+    this.readingMatch = undefined;
     const focused = document.activeElement, fromFind = byID('find-panel').contains(focused);
     this.resetSearchRoom(); byID('find-panel').hidden = true; document.body.classList.remove('finding'); this.highlights.clear();
     if (!this.reading) {
@@ -854,19 +880,30 @@ export class EditorApplication {
   find(backwards: boolean, fromStart = false): boolean {
     const item = this.active; if (!item || this.composing()) return false;
     const query = byID<HTMLInputElement>('query').value;
-    const match = findMatch(item.state.doc.toString(), query, fromStart ? 0 : this.reading ? this.findOffset : backwards ? item.state.selection.main.from : item.state.selection.main.to, backwards);
-    this.highlights.set(query); const generation = ++this.findGeneration;
+    const anchor = this.reading ? this.readingMatch : item.state.selection.main;
+    const match = findMatch(item.state.doc.toString(), query, fromStart ? 0 : (backwards ? anchor?.from : anchor?.to) ?? 0, backwards);
+    const shown = !byID('find-panel').hidden;
+    if (shown) this.highlights.set(query);
+    const generation = ++this.findGeneration;
     if (match) {
-      this.findOffset = backwards ? match.from : match.to;
+      if (this.reading) this.readingMatch = match;
       if (!this.reading) {
         this.edit(item.id, { selection: EditorSelection.single(match.from, match.to) });
         // Find owns this destination; a pending typing-centering frame must not
         // replace its scroll while the virtualized match is being materialized.
         cancelAnimationFrame(this.centerFrame); this.centerFrame = 0;
       }
+      if (shown) {
+        const doc = item.state.doc, reading = this.reading;
+        this.highlights.locate(() => {
+          if (this.active !== item || item.state.doc !== doc || reading !== this.reading) return;
+          const block = this.matchBlock(match.from);
+          return block ? this.matchRange(block, match.from, match.to) : undefined;
+        });
+      }
       this.centerMatch(match.from, () => {
         if (generation !== this.findGeneration) return;
-        if (!byID('find-panel').hidden) { const block = this.matchBlock(match.from); this.highlights.flash(block,block ? this.matchRect(block,match.from) : undefined); }
+        if (!byID('find-panel').hidden) this.highlights.flash();
         else {
           const view = this.view;
           // The target cell may only have materialized during this Find's
@@ -875,13 +912,13 @@ export class EditorApplication {
           if (!this.reading && !this.sourceEditing && view?.hasFocus && document.activeElement === view.contentDOM &&
               view.state.selection.main.from === match.from && view.state.selection.main.to === match.to) focusTableSelection(view);
         }
-      });
+      }, false, match.to);
     }
     this.updateFindCount(); return !!match;
   }
   replace(all: boolean): boolean {
     const item = this.active;
-    if (!item || this.reading || item.imageLocked || item.closeLocked || this.composing()) return false;
+    if (!item || this.reading || item.imageLocked || item.closeLocked || item.copyLocked || this.composing()) return false;
     const query = byID<HTMLInputElement>('query').value, replacement = byID<HTMLInputElement>('replacement').value;
     if (!query) return false;
     let changes;
@@ -925,10 +962,10 @@ export class EditorApplication {
     }
     try { const at = this.view.domAtPos(position); return (at.node.nodeType === Node.ELEMENT_NODE ? at.node as Element : at.node.parentElement)?.closest<HTMLElement>('.cm-line,.live-table,.markdown-block') ?? undefined; } catch { return; }
   }
-  private centerMatch(position: number, complete: () => void, immediate = false): void {
+  private centerMatch(position: number, complete: () => void, immediate = false, matchEnd?: number): void {
     if (this.reading) {
       const block = this.matchBlock(position), reader = byID('reader'); if (!block) return;
-      const target = () => { const rect = this.matchRect(block,position) ?? block.getBoundingClientRect(); return reader.scrollTop + (rect.top+rect.bottom)/2 - reader.getBoundingClientRect().top - reader.clientHeight/2; };
+      const target = () => { const rect = this.matchRange(block, position, matchEnd)?.getBoundingClientRect() ?? block.getBoundingClientRect(); return reader.scrollTop + (rect.top+rect.bottom)/2 - reader.getBoundingClientRect().top - reader.clientHeight/2; };
       this.ensureSearchRoom(target()); animateScroll(reader, target(), undefined, immediate ? 0 : undefined, complete);
     } else if (this.view) {
       const view = this.view, scroller = view.scrollDOM, id = this.activeID, generation = this.findGeneration, selection = view.state.selection;
@@ -946,12 +983,33 @@ export class EditorApplication {
       view.coordsAtPos(position);
     }
   }
-  private matchRect(block: HTMLElement, position: number): DOMRect | undefined {
+  private matchRange(block: HTMLElement, position: number, end?: number): Range | undefined {
     const query = byID<HTMLInputElement>('query').value; if (!this.active || !query) return;
+    if (this.reading && !this.active.textFile && end !== undefined) {
+      const projected = readingMatchRange(this.active.state, block, position, end);
+      if (projected) return projected;
+      // Some Markdown structures have no literal rendered counterpart (a link
+      // destination, for example). Do not highlight a different occurrence.
+      const line = this.active.state.doc.lineAt(position);
+      if (line.text.includes('[') || line.text.includes('<!--')) return;
+    }
+    if (!this.reading && end !== undefined && this.view) {
+      const cells = block.tagName === 'TR' ? tableTextViews(this.view, position, end) : [];
+      const target = cells.length === 1 ? cells[0] : { view: this.view, from: position, to: end };
+      try {
+        const first = target.view.domAtPos(target.from), last = target.view.domAtPos(target.to);
+        if (block.contains(first.node) && block.contains(last.node)) {
+          const range = document.createRange();
+          range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset);
+          const matched = range.toString().match(literalPattern(query));
+          if (matched?.length === 1 && matched[0] === range.toString()) return range;
+        }
+      } catch { /* Offscreen positions may not yet have materialized. */ }
+    }
     const line = this.reading ? Number(block.dataset.sourceLine ?? 0) + 1 : this.active.state.doc.lineAt(position).number;
     const from = this.active.state.doc.line(Math.max(1,Math.min(line,this.active.state.doc.lines))).from;
     const ordinal = [...this.active.state.doc.sliceString(from,position).matchAll(literalPattern(query))].length;
-    return this.highlights.matchRect(block,ordinal);
+    return this.highlights.matchRange(block, ordinal);
   }
   private ensureSearchRoom(top: number): void {
     if (top >= 0 || byID('find-panel').hidden) return;
@@ -1265,6 +1323,7 @@ export class EditorApplication {
       }
     }
     const item = this.active;
+    this.workspaceBrowser.setActiveDocument(this.reading ? '' : item?.id ?? '', item?.path ?? '', item?.savedAt);
     document.body.classList.toggle('text-file', !!item?.textFile);
     document.body.classList.toggle('no-document', !item || item.unsupported);
     const home = !item && (this.homeVisible || !this.workspaceBrowser.root);
@@ -1272,15 +1331,10 @@ export class EditorApplication {
     byID('empty').hidden = !!item || home;
     byID('show-home').setAttribute('aria-pressed', String(home));
     if (!item && !home && !this.wasEmpty) renderEmptyState(true); this.wasEmpty = !item;
-    byID<HTMLButtonElement>('toggle-reading').disabled = !item || item.unsupported;
-    byID<HTMLButtonElement>('toggle-source').disabled = !item || item.unsupported || item.textFile;
+    this.renderModeControls(item);
     byID<HTMLButtonElement>('zoom-button').disabled = !item || item.unsupported;
-    byID('toggle-source').setAttribute('aria-pressed', String(this.sourceEditing));
     byID('unsupported').hidden = !item?.unsupported; byID('unsupported-name').textContent = item?.unsupported ? item.title : '';
     byID('editor').hidden = !item || this.reading || !!item.unsupported;
-    const title = byID('document-title');
-    title.replaceChildren();
-    if (item) { const name = document.createElement('span'); name.className = 'document-name'; name.textContent = this.displayTitle(item); title.append(fileIcon(item.textFile ? item.language ? 'code' : 'text' : 'markdown'), name); }
     byID('notice').hidden = !this.notice; byID('notice-text').textContent = this.notice;
     byID('paste-progress').hidden = !this.pasteJob;
     if (this.pasteJob) byID('paste-label').textContent = this.pasteJob.failure??`${this.pasteJob.cancelRequested ? t('正在取消', 'Cancelling') : t('正在粘贴图片', 'Pasting image')}… · ${this.documents.get(this.pasteJob.documentID)?.title ?? ''}`;
@@ -1289,6 +1343,20 @@ export class EditorApplication {
     const english = { loaded: 'Opened', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
     byID('status').textContent = item ? item.saves.error || `${t(labels[item.saves.state], english[item.saves.state])}${item.saves.dirty ? t(' · 有未保存修改', ' · Unsaved changes') : ''}${item.savedAt ? ' · ' + formatTimestamp(item.savedAt, this.preferences.timeZone) : ''}` : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
     this.updateCount(); this.renderOutline(); this.scheduleHint(); this.updateImagePolicyNotice();
+  }
+  private renderModeControls(item: EditorDocument | undefined): void {
+    const available = !!item && !item.unsupported, mode = byID<HTMLButtonElement>('toggle-reading');
+    mode.hidden = !available;
+    mode.disabled = !available || !this.reading && !!this.pasteJob;
+    mode.title = this.reading ? t('切换到编辑模式 · ⇧⌘R', 'Switch to editing · ⇧⌘R') : t('切换到阅读模式 · ⇧⌘R', 'Switch to reading · ⇧⌘R');
+    byID('mode-name').textContent = this.reading ? t('阅读模式', 'Reading mode') : t('编辑模式', 'Editing mode');
+    const editingMarkdown = available && !item?.textFile && !this.reading;
+    byID('edit-tools').hidden = !editingMarkdown;
+    for (const id of ['show-visual', 'toggle-source', 'toggle-focus'])
+      byID<HTMLButtonElement>(id).disabled = !editingMarkdown;
+    byID('show-visual').setAttribute('aria-pressed', String(!this.sourceEditing));
+    byID('toggle-source').setAttribute('aria-pressed', String(this.sourceEditing));
+    byID('toggle-focus').setAttribute('aria-checked', String(this.preferences.focusMode));
   }
   receive(message: Record<string, unknown>): boolean {
     if (message.protocolVersion !== 1 || message.sessionID !== context.sessionID) return false;
@@ -1388,7 +1456,7 @@ export class EditorApplication {
     if (fonts.textContent !== rules) fonts.textContent = rules;
     this.workspaceBrowser.setPreferences(this.preferences.showAllFiles, this.preferences.timeZone); this.moveOutline(this.preferences.outlineSide, before.outlineSide !== this.preferences.outlineSide);
     this.moveNavigation(byID('files-panel'), this.preferences.filesSide, before.filesSide !== this.preferences.filesSide);
-    this.applyLayout(); this.renderChrome(); if (this.reading) this.renderReading(); else if (Object.entries(this.preferences).some(([key, value]) => key !== 'showWorkspaceRecents' && value !== before[key as keyof typeof before])) this.scheduleCenter();
+    this.applyLayout(); this.renderChrome(); if (this.reading) this.renderReading(); else if (Object.entries(this.preferences).some(([key, value]) => !['showWorkspaceRecents', 'focusMode'].includes(key) && value !== before[key as keyof typeof before])) this.scheduleCenter();
   }
   private displayTitle(item: EditorDocument): string { return item.path ? item.title : t('未命名', 'Untitled'); }
   private persistPreference(key: string, value: unknown, delay = 0): void {
@@ -1427,8 +1495,10 @@ export class EditorApplication {
     this.centerFrame = requestAnimationFrame(() => { this.centerFrame = 0; if (this.active && this.view && !this.reading && !this.pointerSelecting && !this.composing()) centerCaret(this.view); });
   }
   setReading(enabled: boolean): void {
-    if (enabled === this.reading || this.composing() || enabled && (!this.active || this.active.unsupported || this.pasteJob)) return;
+    if (enabled === this.reading || this.composing() || enabled && (this.closing || !this.active || this.active.unsupported || this.pasteJob)) return;
+    cancelAnimationFrame(this.centerFrame); this.centerFrame = 0;
     this.copyHighlight.clear();
+    this.imageControls.select();
     this.documentTransition.cancel();
     this.rememberPosition(); this.resetSearchRoom(); this.positionJump++; this.findGeneration++; this.highlights.clear();
     if (enabled) {
@@ -1440,14 +1510,21 @@ export class EditorApplication {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); getSelection()?.removeAllRanges();
     } else if (this.active) this.active.readerScroll = byID('reader').scrollTop;
     this.reading = enabled;
+    this.readingMatch = undefined;
     if (!byID('find-panel').hidden) { this.setFindMode(false); this.highlights.set(byID<HTMLInputElement>('query').value); }
     for (const item of this.documents.values()) this.lock(item);
-    document.body.classList.toggle('reading', enabled); byID('reading-header').hidden = !enabled;
+    document.body.classList.toggle('reading', enabled);
     byID('editor').hidden = enabled; byID('reader').hidden = !enabled;
     this.applyLayout();
     if (enabled) { this.renderReading(); byID('reader').scrollTop = this.active!.readerScroll ?? 0; byID('reader').focus({ preventScroll: true }); }
     else {
-      this.view?.focus(); this.scheduleCenter();
+      const item = this.active, view = this.view;
+      if (view && item) {
+        if (item.scroll) view.dispatch({ effects: item.scroll });
+        view.focus();
+        view.coordsAtPos(view.state.selection.main.head);
+        view.scrollDOM.scrollLeft = item.scrollLeft ?? 0;
+      }
     }
     this.renderChrome();
     if (!enabled && this.view) this.view.coordsAtPos(this.view.state.selection.main.head);
@@ -1535,15 +1612,19 @@ export class EditorApplication {
       if (result.permitted === true) this.remove(item); else { item.closeLocked = false; this.lock(item); } this.renderChrome();
     });
   }
-  private toggleSource(): void {
-    if (!this.active || this.active.unsupported || this.active.textFile || this.composing()) return;
+  private setSourceEditing(enabled: boolean): boolean {
+    if (this.reading || !this.active || this.active.unsupported || this.active.textFile || this.composing() || this.closing) return false;
+    if (enabled === this.sourceEditing) return true;
     this.copyHighlight.clear();
+    this.imageControls.select();
     this.documentTransition.cancel();
-    const enabled = this.reading ? true : !this.sourceEditing; if (this.reading) this.setReading(false);
+    this.findGeneration++; this.pendingMatch = undefined;
+    if (this.view) stopScroll(this.view.scrollDOM);
     this.sourceEditing = enabled;
     for (const item of this.documents.values()) this.edit(item.id, { effects: [sourceModeEffect.of(enabled), item.sourceStyles.reconfigure(enabled && !item.textFile ? markdownSourceHighlighting : [])] });
     this.applyLayout(); this.renderChrome();
     if (this.view && (enabled || !focusTableSelection(this.view))) this.view.focus();
+    return true;
   }
   private moveOutline(side: 'left' | 'right', animate: boolean): void {
     this.moveNavigation(byID('outline-panel'), side, animate);

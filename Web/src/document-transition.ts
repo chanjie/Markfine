@@ -4,7 +4,7 @@ export class DocumentTransition {
   private timer = 0;
   private animations: Animation[] = [];
 
-  constructor(private readonly content: HTMLElement, private readonly title: HTMLElement) {}
+  constructor(private readonly content: HTMLElement, private readonly title?: HTMLElement) {}
 
   cancel(): void {
     this.generation++;
@@ -29,9 +29,9 @@ export class DocumentTransition {
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       this.animations = [
         this.content.animate([{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }],
-          { duration: 200, easing: 'cubic-bezier(.16,1,.3,1)' }),
-        this.title.animate([{ opacity: .35 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' })
+          { duration: 200, easing: 'cubic-bezier(.16,1,.3,1)' })
       ];
+      if (this.title) this.animations.push(this.title.animate([{ opacity: .35 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }));
       // WebKit may suspend the animation clock as well as requestAnimationFrame.
       this.timer = window.setTimeout(() => { if (this.generation === generation) this.cancel(); }, 240);
     };

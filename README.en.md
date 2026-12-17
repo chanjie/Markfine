@@ -29,11 +29,11 @@ The paragraph you are editing stays clear while the rest fades into the backgrou
 
 Headings retain their size as you edit, and tables remain editable within their cells. Links normally show only their labels; moving the cursor into a link reveals its full syntax, which folds away again when you leave.
 
-Switch to source mode to edit Markdown with syntax highlighting while keeping the same text, selection and undo history.
+In editing mode, use the tab bar to choose Live editing or Source with syntax highlighting and a shared Focus editing switch. Both views retain the same text, selection and undo history.
 
 ### Reading, whenever you need it
 
-Reading mode folds away tabs and editing controls while keeping the document outline and zoom controls. Arrow keys scroll according to content structure, including paragraphs, lists, code and tables. Leave reading mode to resume editing where you were.
+Use the mode button beside the bottom zoom control to switch between editing and reading. Reading mode folds away tabs and editing controls while keeping the document outline and zoom controls. Arrow keys scroll according to content structure, including paragraphs, lists, code and tables. Return to editing to resume the previous editing view.
 
 When you reopen a document, you can choose to return to your last editing or reading position.
 

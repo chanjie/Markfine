@@ -18,6 +18,7 @@ public final class ApplicationSettings {
     private static let automaticUpdateKey = "releaseChecks.enabled"
     private static let localImagesKey = "imageLoading.externalLocal"
     private static let remoteImagesKey = "imageLoading.remote"
+    private static let linkSuffixKey = "links.completeFileSuffix"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public var values: [String: Any] {
         var result = Self.initial
@@ -42,8 +43,12 @@ public final class ApplicationSettings {
         get { nativeBoolean(Self.remoteImagesKey) }
         set { defaults.set(newValue, forKey: Self.remoteImagesKey) }
     }
-    private func nativeBoolean(_ key: String) -> Bool {
-        guard let value = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+    public var completeLocalLinkSuffix: Bool {
+        get { nativeBoolean(Self.linkSuffixKey, fallback: true) }
+        set { defaults.set(newValue, forKey: Self.linkSuffixKey) }
+    }
+    private func nativeBoolean(_ key: String, fallback: Bool = false) -> Bool {
+        guard let value = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return fallback }
         return value.boolValue
     }
     public func lineHeight(reading: Bool, source: Bool = false) -> Double { (reading || source ? Self.bodyLineHeight : Self.editingLineHeight) * (values[reading ? "readLineSpacing" : "editLineSpacing"] as? Double ?? 1.3) }
@@ -81,11 +86,12 @@ public final class ApplicationSettings {
         return true
     }
     public var storedByteCount: Int {
-        let values = (Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey, Self.localImagesKey, Self.remoteImagesKey]).reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
+        let values = Self.resettableKeys.reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
         return values.isEmpty ? 0 : (try? JSONSerialization.data(withJSONObject: values).count) ?? 0
     }
     /// Reset this app's preference whitelist only. Never clear recent locations, documents or the whole domain.
-    public func reset() { for key in Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey, Self.localImagesKey, Self.remoteImagesKey] { defaults.removeObject(forKey: key) } }
+    private static var resettableKeys: [String] { Array(initial.keys) + exportKeys + [automaticUpdateKey, localImagesKey, remoteImagesKey, linkSuffixKey] }
+    public func reset() { for key in Self.resettableKeys { defaults.removeObject(forKey: key) } }
     public func text(_ chinese: String, _ english: String) -> String { self.english ? english : chinese }
     @discardableResult public func set(_ key: String, _ value: Any) -> Bool {
         guard Self.accepts(key, value) else { return false }; defaults.set(value, forKey: key); return true

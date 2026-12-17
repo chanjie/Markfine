@@ -103,10 +103,15 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         stack = editing
         popup("文档目录位置", "Outline position", key: "outlineSide", choices: [(settings.text("左侧", "Left"), "left"), (settings.text("右侧", "Right"), "right")])
         popup("文件夹导航位置", "Folder position", key: "filesSide", choices: [(settings.text("左侧", "Left"), "left"), (settings.text("右侧", "Right"), "right")])
-        for (zh, en, key) in [("开启快捷键提示", "Show shortcut hints", "shortcutHints"), ("开启专注模式", "Focus mode (editing & source)", "focusMode"), ("显示源文档行号", "Show source line numbers", "lineNumbers"), ("最近记录显示从文件夹导航打开的文件", "Show files opened from folders in recent locations", "showWorkspaceRecents")] {
+        for (zh, en, key) in [("开启快捷键提示", "Show shortcut hints", "shortcutHints"), ("专注编辑", "Focus editing", "focusMode"), ("显示源文档行号", "Show source line numbers", "lineNumbers"), ("最近记录显示从文件夹导航打开的文件", "Show files opened from folders in recent locations", "showWorkspaceRecents")] {
             let button = NSButton(checkboxWithTitle: settings.text(zh, en), target: self, action: #selector(changeCheckbox(_:)))
             button.identifier = NSUserInterfaceItemIdentifier(key); button.state = values[key] as? Bool == true ? .on : .off; stack.addArrangedSubview(button)
         }
+        let linkSuffix = NSButton(checkboxWithTitle: settings.text("尝试补全本地链接的文件后缀", "Match local links with omitted file extensions"),
+                                  target: self, action: #selector(changeLinkSuffix(_:)))
+        linkSuffix.state = settings.completeLocalLinkSuffix ? .on : .off
+        linkSuffix.toolTip = settings.text("主动打开链接时，仅在指定目录内有唯一同名文件才尝试打开。", "On link activation, open a match only if its name is unique in the linked folder.")
+        stack.addArrangedSubview(linkSuffix)
         let recentRow = NSStackView(); recentRow.orientation = .horizontal; recentRow.spacing = 10
         let recentLabel = NSTextField(labelWithString: settings.text("最近记录上限", "Recent locations limit")); recentLabel.widthAnchor.constraint(equalToConstant: 130).isActive = true
         let recentField = NSTextField(string: String(values["recentLimit"] as? Int ?? 20)); recentLimitField = recentField
@@ -173,6 +178,9 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     }
     @objc private func changeCheckbox(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, settings.set(key, sender.state == .on) else { return }; onChange?()
+    }
+    @objc private func changeLinkSuffix(_ sender: NSButton) {
+        settings.completeLocalLinkSuffix = sender.state == .on
     }
     @objc private func changeImageLoading(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue, id == "local" || id == "remote" else { return }

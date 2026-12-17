@@ -14,6 +14,7 @@ import { imageOccurrences, fittedImageWidth } from './image-syntax';
 import { pendingListLine, tableConstruction, tableCellWriteback } from './markdown-input-state';
 import { sourceTablePosition, sourceTablePresentation } from './table-construction';
 import { listWrap, listWrapPrefix } from './list-wrap';
+import { listBullet } from './list-bullets';
 import { composition, composingEffect, editorCaret } from './editor-caret';
 import { isPreviewImage } from './image-controls';
 
@@ -349,7 +350,12 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
       const prefix = listWrapPrefix(state, node);
       if (prefix) result.push(prefix);
     }
-    if (name === 'ListMark' && /^[-+*]$/.test(state.sliceDoc(node.from, node.to))) result.push(Decoration.replace({ widget: new ListMarker('•') }).range(node.from, node.to));
+    if (name === 'ListMark' && /^[-+*]$/.test(state.sliceDoc(node.from, node.to))) {
+      let depth = 0;
+      for (let list = node.parent; list; list = list.parent) if (list.name === 'BulletList' || list.name === 'OrderedList') depth++;
+      const bullet = listBullet(node.parent?.getChild('Task') ? 1 : depth);
+      result.push(Decoration.replace({ widget: new ListMarker(bullet.glyph) }).range(node.from, node.to));
+    }
     if (name === 'TaskMarker') result.push(Decoration.replace({ widget: new TaskMarker(node.from, node.to, /x/i.test(state.sliceDoc(node.from, node.to))) }).range(node.from, node.to));
   } });
   if (!raw) for (const image of imageRanges(index.tree, state.doc)) {

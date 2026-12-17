@@ -5,6 +5,7 @@ import { safeLink } from './links';
 import { t } from './localization';
 import { highlightCode } from './code-highlighting';
 import { imageLabel } from './image-syntax';
+import { listBullet } from './list-bullets';
 export { validateDiagram } from './diagrams';
 
 export const markdown = new MarkdownIt('commonmark', { html: false, typographer: false });
@@ -218,8 +219,13 @@ markdown.renderer.rules.code_block = (tokens, index, options, env, renderer) => 
   defaultCodeBlock(tokens, index, options, env, renderer);
 
 markdown.core.ruler.push('spike-source-map', state => {
+  let listDepth = 0;
   for (const token of state.tokens) {
     if (token.map && token.nesting !== -1) token.attrSet('data-source-line', String(token.map[0]));
+    if (!state.env.interactiveImages) continue;
+    if (token.type === 'ordered_list_open' || token.type === 'bullet_list_open') listDepth++;
+    if (token.type === 'bullet_list_open') token.attrSet('data-bullet-style', listBullet(listDepth).style);
+    if (token.type === 'ordered_list_close' || token.type === 'bullet_list_close') listDepth--;
   }
 });
 

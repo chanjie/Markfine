@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 
 public enum WorkspaceFailure: Error { case unavailable, denied, stale }
+public enum WorkspaceRouteFailure: Error { case outside, filtered, unavailable }
 public struct WorkspaceEntry: Codable, Sendable {
     public let id: String
     public let name: String
@@ -17,6 +18,18 @@ public struct WorkspaceSnapshot: Codable, Sendable {
 public struct WorkspaceFileSelection: Sendable {
     public let url: URL
     public let identity: FileIdentity
+    public init(url: URL, identity: FileIdentity) {
+        self.url = url
+        self.identity = identity
+    }
+}
+public struct WorkspaceFileRoute: Codable, Sendable {
+    public struct Branch: Codable, Sendable {
+        public let folderID: String
+        public let entries: [WorkspaceEntry]
+    }
+    public let entryID: String
+    public let branches: [Branch]
 }
 public struct WorkspaceImageRoot: Sendable {
     public let root: URL
@@ -119,6 +132,39 @@ public actor WorkspaceStore {
         let fd = try directoryFD(url.deletingLastPathComponent()); defer { Darwin.close(fd) }
         var info = stat(); guard fstatat(fd, url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { throw WorkspaceFailure.denied }
         return WorkspaceFileSelection(url: url, identity: FileIdentity(info))
+    }
+
+    /// Accepts only a native-registered document URL and identity, never a path from the WebView.
+    public func route(to selection: WorkspaceFileSelection, generation: String, showAll: Bool,
+                      reveal: Bool) throws -> WorkspaceFileRoute {
+        guard generation == self.generation, let root else { throw WorkspaceFailure.stale }
+        let target = selection.url
+        let prefix = root.path == "/" ? "/" : root.path + "/"
+        guard target.path.hasPrefix(prefix) else { throw WorkspaceRouteFailure.outside }
+        let components = target.path.dropFirst(prefix.count).split(separator: "/")
+        guard let leaf = components.last else { throw WorkspaceRouteFailure.outside }
+        let file = item(target, directory: false)
+        do { try verifyFile(file.id, generation: generation, identity: selection.identity) }
+        catch { throw WorkspaceRouteFailure.unavailable }
+        if !showAll && (!Self.isMarkdown(target) || components.contains { $0.hasPrefix(".") }) {
+            throw WorkspaceRouteFailure.filtered
+        }
+        guard reveal else { return WorkspaceFileRoute(entryID: file.id, branches: []) }
+        var branches: [WorkspaceFileRoute.Branch] = []
+        var entry = item(root, directory: true)
+        for component in components {
+            let siblings = try children(entry.id, generation: generation, showAll: showAll)
+            branches.append(.init(folderID: entry.id, entries: siblings))
+            guard let child = siblings.first(where: { $0.name == component }) else { throw WorkspaceRouteFailure.unavailable }
+            if child.id == file.id { break }
+            guard child.directory else { throw WorkspaceRouteFailure.unavailable }
+            entry = child
+        }
+        guard branches.last?.entries.contains(where: { $0.id == file.id && $0.name == leaf }) == true else {
+            throw WorkspaceRouteFailure.unavailable
+        }
+        try verifyFile(file.id, generation: generation, identity: selection.identity)
+        return WorkspaceFileRoute(entryID: file.id, branches: branches)
     }
     /// Refresh only already-displayed opaque entries. No recursive scan or content reads.
     public func modificationDates(_ ids: [String], generation: String) throws -> [String: Double] {

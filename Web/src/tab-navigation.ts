@@ -102,11 +102,35 @@ export function showTabMenu(event: MouseEvent, ids: string[], id: string, close:
 export function installReadingTabs(strip: HTMLElement, trigger: HTMLElement): void {
   let timer = 0, settleTimer = 0, wasReading = false;
   const settle = () => { clearTimeout(settleTimer); settleTimer = window.setTimeout(() => { for (const animation of strip.getAnimations()) animation.finish(); }, 270); };
-  const reveal = () => { clearTimeout(timer); document.body.classList.add('tabs-revealed'); strip.inert = false; settle(); };
-  const hide = () => { clearTimeout(timer); timer = window.setTimeout(() => { if (strip.contains(document.activeElement) || document.getElementById('tab-menu')) return; document.body.classList.remove('tabs-revealed'); if (document.body.classList.contains('reading')) strip.inert = true; settle(); }, 450); };
-  trigger.addEventListener('pointerenter', reveal); trigger.addEventListener('focus', reveal); strip.addEventListener('pointerenter', reveal); strip.addEventListener('pointerleave', hide); strip.addEventListener('focusout', hide);
+  const reveal = () => {
+    if (!document.body.classList.contains('reading')) return;
+    clearTimeout(timer); document.body.classList.add('tabs-revealed');
+    trigger.setAttribute('aria-expanded', 'true'); strip.inert = false; settle();
+  };
+  const hide = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      if (strip.matches(':hover,:focus-within') || trigger.matches(':hover,:focus-visible') || document.getElementById('tab-menu')) return;
+      document.body.classList.remove('tabs-revealed'); trigger.setAttribute('aria-expanded', 'false');
+      if (document.body.classList.contains('reading')) strip.inert = true;
+      settle();
+    }, 450);
+  };
+  trigger.addEventListener('pointerenter', reveal); trigger.addEventListener('pointerleave', hide);
+  trigger.addEventListener('focus', reveal); trigger.addEventListener('blur', hide);
+  trigger.addEventListener('click', () => {
+    reveal(); strip.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+  });
+  strip.addEventListener('pointerenter', reveal); strip.addEventListener('pointerleave', hide); strip.addEventListener('focusout', hide);
   document.addEventListener('tab-menu-dismissed', () => { if (document.body.classList.contains('reading') && !strip.matches(':hover')) hide(); });
-  new MutationObserver(() => { const reading = document.body.classList.contains('reading'); if (reading !== wasReading) { wasReading = reading; settle(); } if (!reading) { strip.inert = false; if (document.body.classList.contains('tabs-revealed')) document.body.classList.remove('tabs-revealed'); } else if (!document.body.classList.contains('tabs-revealed')) strip.inert = true; }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(() => {
+    const reading = document.body.classList.contains('reading');
+    if (reading !== wasReading) { wasReading = reading; settle(); }
+    if (!reading) {
+      clearTimeout(timer); strip.inert = false; trigger.setAttribute('aria-expanded', 'false');
+      if (document.body.classList.contains('tabs-revealed')) document.body.classList.remove('tabs-revealed');
+    } else if (!document.body.classList.contains('tabs-revealed')) strip.inert = true;
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 }
 
 export function pathTooltip(element: HTMLElement, path: string): void {

@@ -10,7 +10,17 @@ export function isPreviewImage(target: EventTarget | null): boolean {
 
 interface ImageHost { source:(id:string)=>string|undefined;canEdit:(id:string)=>boolean;canCopy:(id:string)=>boolean;copy:(id:string,source:string,asset?:{resource:string;path?:boolean})=>void;zoom:()=>number;change:(id:string,change:ResourceChange)=>void;measure:()=>void }
 export class ImageControls {
-  constructor(private readonly host:ImageHost){}
+  private selected?: Element;
+  constructor(private readonly host:ImageHost){
+    document.addEventListener('pointerdown', event => {
+      if (event.target instanceof Node && !this.selected?.contains(event.target)) this.select();
+    }, true);
+  }
+  select(target?: Element): void {
+    this.selected?.classList.remove('image-size-active');
+    this.selected = target?.closest('.image-frame') ?? undefined;
+    this.selected?.classList.add('image-size-active');
+  }
   private available(image:HTMLImageElement):number{
     const column=image.closest<HTMLElement>('.cm-content,.reading-content'),port=image.closest<HTMLElement>('.cm-scroller,.reader');
     if(!column||!port)return Math.max(1,image.parentElement?.clientWidth??1);
