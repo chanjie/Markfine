@@ -426,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
     private func previewOptions(for metadata: FileDocumentMetadata) -> [String: Any] {
         let temporary = temporaryImageAccess[metadata.id] ?? TemporaryImageAccess()
-        let directory = metadata.url?.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let directory = metadata.url?.deletingLastPathComponent().path
         let within = metadata.url.flatMap { activeImageRoot?.relativeDirectory(containing: $0) }
         return ["revision": imageRevisions[metadata.id]!, "directory": directory as Any? ?? NSNull(),
                 "workspaceDirectory": within as Any? ?? NSNull(), "local": settings.externalLocalImages, "remote": settings.remoteImages,
@@ -607,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let metadata = loaded.document
         documents[metadata.id] = metadata
         if metadata.isMarkdown {
-            try await images.register(metadata.id, url: metadata.url)
+            try await images.register(metadata.id, url: metadata.url, parentIdentity: metadata.parentIdentity)
             if imageRevisions[metadata.id] == nil { imageRevisions[metadata.id] = UUID().uuidString }
         }
         if let markdown = loaded.markdown {
@@ -806,7 +806,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if metadata.isMarkdown && snapshot.contains("markfine-staging/") {
                 references = try await evaluate("return globalThis.markfine.stagedReferences(snapshot)", arguments: ["snapshot": snapshot]) as? [String] ?? []
             } else { references = [] }
-            let migration = metadata.isMarkdown ? try await images.migrate(id, to: targetURL, references: references) : [:]
+            let migration = metadata.isMarkdown ? try await images.migrate(id, to: targetURL, parentIdentity: firstTarget?.parentIdentity,
+                                                                           references: references) : [:]
             let normalized: String
             if migration.isEmpty { normalized = snapshot }
             else {
@@ -820,7 +821,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             receipt["savedAt"] = Date().timeIntervalSince1970 * 1000
             if saved.isMarkdown, let url = saved.url {
                 do {
-                    try await images.setURL(id, url: url)
+                    try await images.setURL(id, url: url, parentIdentity: saved.parentIdentity)
                     if metadata.url != saved.url { refreshImagePolicies(id) }
                 }
                 catch { record("imageContextFailure", error); receipt["error"] = settings.text("正文已保存，但图片预览上下文未更新：", "Document saved, but the image preview context could not be updated: ") + l(String(describing: error)) }
@@ -828,7 +829,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             updateWindowTitle()
         } catch {
             record("documentSaveFailure", error)
-            receipt["error"] = l(String(describing: error))
+            if (error as? PreviewImageFailure) == .directoryChanged {
+                receipt["error"] = settings.text("保存目标或文档所在目录已变化或无法访问，正文与暂存图片已保留。",
+                                                 "The save destination or document folder has changed or is unavailable. Text and staged images were retained.")
+            } else { receipt["error"] = l(String(describing: error)) }
             if let failure = error as? FileStoreFailure {
                 if failure == .externalChange || failure == .targetAlreadyOpen { receipt["outcome"] = "conflict" }
                 if failure == .commitUnconfirmed { receipt["outcome"] = "unconfirmed" }
@@ -896,7 +900,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             } catch is CancellationError { receipt["outcome"] = "cancelled" }
             catch {
                 self.record("imagePasteFailure", error)
-                if useS3 && (error is S3Failure || error is CredentialFailure) { receipt["error"] = self.settings.text("上传未完成，请检查存储配置、钥匙串授权或网络。", "Upload did not finish. Check the storage configuration, Keychain access or network."); receipt["canRetry"] = true }
+                if (error as? PreviewImageFailure) == .directoryChanged {
+                    receipt["error"] = self.settings.text("文档所在目录已变化或无法访问，请重新打开文档。", "The document folder has changed or is unavailable. Reopen the document.")
+                } else if useS3 && (error is S3Failure || error is CredentialFailure) { receipt["error"] = self.settings.text("上传未完成，请检查存储配置、钥匙串授权或网络。", "Upload did not finish. Check the storage configuration, Keychain access or network."); receipt["canRetry"] = true }
                 else { receipt["error"] = self.l(String(describing: error)) }
             }
             guard self.pasteTask?.id == requestID, self.pasteRun == run else { return }

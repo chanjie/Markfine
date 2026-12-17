@@ -52,6 +52,7 @@ public enum PreviewImageFailure: String, Error {
     case localPolicy = "local-policy"
     case remotePolicy = "remote-policy"
     case noLocation = "no-location"
+    case directoryChanged = "directory-changed"
     case unavailable = "unavailable"
     case unsupported = "unsupported"
     case network = "network"

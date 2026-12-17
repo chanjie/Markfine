@@ -23,7 +23,9 @@ public struct WorkspaceImageRoot: Sendable {
     public let identity: FileIdentity
 
     public func relativeDirectory(containing document: URL) -> String? {
-        let directory = document.deletingLastPathComponent().resolvingSymlinksInPath().path
+        // document is the canonical URL captured by FileDocumentStore, not a new
+        // observation of the directory name which may have been replaced.
+        let directory = document.deletingLastPathComponent().path
         let prefix = root.path == "/" ? "/" : root.path + "/"
         if directory == root.path { return "" }
         return directory.hasPrefix(prefix) ? String(directory.dropFirst(prefix.count)) : nil

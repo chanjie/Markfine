@@ -16,6 +16,8 @@ public struct FileDocumentMetadata: Equatable, Sendable {
     public let title: String
     public let url: URL?
     public let identity: FileIdentity?
+    /// Parent identity from the same descriptor-verified snapshot as the document.
+    public let parentIdentity: FileIdentity?
     public let saveUnconfirmed: Bool
     public let encoding: String
     public var isMarkdown: Bool { TextDocument.isMarkdown(url) }
@@ -47,6 +49,8 @@ public struct FirstSaveTarget: Sendable {
     public let url: URL
     public let replacementConfirmed: Bool
     fileprivate let observation: FirstTargetObservation?
+    /// Only a prepared target has a descriptor-verified directory.
+    public var parentIdentity: FileIdentity? { observation?.parent }
 
     public init(url: URL, replacementConfirmed: Bool) {
         self.url = url
@@ -104,7 +108,8 @@ public actor FileDocumentStore {
 
         var metadata: FileDocumentMetadata {
             FileDocumentMetadata(id: id, title: url?.lastPathComponent ?? "未命名", url: url,
-                                 identity: baseline?.file, saveUnconfirmed: unconfirmed, encoding: encoding.name)
+                                 identity: baseline?.file, parentIdentity: baseline?.parent,
+                                 saveUnconfirmed: unconfirmed, encoding: encoding.name)
         }
     }
     private var records: [String: Record] = [:]

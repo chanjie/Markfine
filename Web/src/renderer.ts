@@ -65,7 +65,7 @@ export function remoteImageURL(source: string, documentID: string): string | nul
   return sourceID ? `markfine://app/remote-image/${encodeURIComponent(documentID)}/${sourceID}` : null;
 }
 
-export type ImageFailureReason = 'local-policy' | 'remote-policy' | 'no-location' | 'unavailable' | 'unsupported' | 'network';
+export type ImageFailureReason = 'local-policy' | 'remote-policy' | 'no-location' | 'directory-changed' | 'unavailable' | 'unsupported' | 'network';
 interface InteractiveImagePolicy {
   revision: string; directory: string | null; workspaceDirectory: string | null;
   local: boolean; remote: boolean; localOnce: Set<string>; remoteOnce: Set<string>; failures: Map<string, ImageFailureReason>; changes: number;
@@ -91,7 +91,7 @@ export function imageRenderStamp(documentID: string): string {
 export function rememberImageFailure(documentID: string, revision: string, source: string, reason: unknown): boolean {
   const policy = imagePolicies.get(documentID);
   if (!policy || policy.revision !== revision || policy.failures.get(source) === reason ||
-      !['local-policy', 'remote-policy', 'no-location', 'unavailable', 'unsupported', 'network'].includes(String(reason))) return false;
+      !['local-policy', 'remote-policy', 'no-location', 'directory-changed', 'unavailable', 'unsupported', 'network'].includes(String(reason))) return false;
   if (policy.failures.size >= 2048 && !policy.failures.has(source)) return false;
   policy.failures.set(source, reason as ImageFailureReason); policy.changes++; cache.clear(); return true;
 }
@@ -158,6 +158,7 @@ export function describeImageFailure(reason: ImageFailureReason): string {
     case 'local-policy': return t('超出本地图片读取范围', 'Outside the local image scope');
     case 'remote-policy': return t('远程图片默认不加载', 'Remote images are off by default');
     case 'no-location': return t('请先保存文档以解析相对路径', 'Save the document to resolve relative paths');
+    case 'directory-changed': return t('文档所在目录已变化或无法访问，请重新打开文档', 'The document folder has changed or is unavailable. Reopen the document.');
     case 'network': return t('远程图片加载失败', 'Could not load the remote image');
     case 'unavailable': return t('图片不存在或无法读取', 'Image not found or unreadable');
     case 'unsupported': return t('不支持的图片链接或格式', 'Unsupported image link or format');
