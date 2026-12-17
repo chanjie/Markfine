@@ -85,6 +85,12 @@ const guide = [
   ['图片存储', 'Image storage',
     '首选项的“图片与存储”分组可选择本地或 S3。本地图片保存在同级 <文档名>.assets 文件夹，移动文档时请一并移动。S3 配置保存后用于新粘贴的图片；凭据存入系统钥匙串，读取方式可选凭据读取或公开链接。上传中可取消；上传失败后可重试、改为本地或取消。',
     'Choose Local or S3 in Images & Storage preferences. Local images are stored in a sibling <document-name>.assets folder; move it with the document. Saved S3 settings apply to new pasted images. Credentials are stored in Keychain, with credential-based or public-link image access. Cancel during upload; after an upload fails, retry, use local storage, or cancel.'],
+  ['图片加载', 'Image loading',
+    '编辑和阅读默认加载文档目录内及同一个已打开文件夹内的图片。范围外的本地图片和普通远程图片默认不加载。提示中的“本次加载”只对当前文档现有的引用有效，关闭文档后失效。点占位符查看链接，不会打开图片。首选项的两个开关可分别允许以后自动加载。开启本地开关后，别人分享的文档也可能显示它引用的本机图片；开启远程开关后，HTTPS 服务器可能获知你的 IP 和访问时间。S3 和 Finder 快速查看的规则不变。',
+    'Editing and reading load images in the document’s folder or the same open folder by default. Other local and ordinary remote images are blocked by default. Load once applies to existing references in the current document until you close it. Click a placeholder to see the link without opening it. To load images automatically, use the two separate switches in Preferences. A shared document can display referenced images on this Mac if you enable the local switch. If you enable the remote switch, HTTPS servers may learn your IP address and access time. S3 and Finder Quick Look rules are unchanged.'],
+  ['检查更新', 'Check for Updates',
+    '选择“Markfine → 检查更新…”。若有新版，可在应用内查看最新版的更新说明。点“前往下载…”才会打开 GitHub。自动检查默认关闭，启用后可点新版提醒在应用内阅读说明。',
+    'Choose Markfine → Check for Updates… to read the latest release notes in the app when a new version is available. Go to Download… opens GitHub. Automatic checks are off by default. If enabled, click a reminder to read the release notes in Markfine.'],
   ['导出与打印', 'Export and printing',
     '通过“文件 → 导出…”或 ⇧⌘E 导出 PDF／Word。默认使用首选项的阅读行间距和中英文字体；成功导出后，PDF 和 Word 分别记住调整过的排版。可在导出面板恢复跟随首选项。PDF 包含可跳转的标题书签，Word 保留标题导航层级；单独一行的图片居中且不缩进。⌘P 打开打印面板。点击导出成功的系统通知可在 Finder 显示文件。',
     'Choose File → Export or press ⇧⌘E to export PDF or Word. Defaults use the reading spacing and Chinese / English fonts from Preferences. PDF and Word remember adjusted layouts separately after a successful export; use Follow Preferences in the export panel to restore the defaults. PDF has navigable heading bookmarks; Word retains heading levels. Images on their own line are centered without indentation. Press ⌘P to print. Click a successful export notification to reveal the file in Finder.'],
@@ -96,13 +102,14 @@ const guide = [
     'Editing, diagrams and export are processed locally. After S3 is configured, image transfers use the specified storage service. Error logs contain only local runtime events and error types. Use Clear App Data in the Markfine menu to review and remove runtime data, and remove S3 credentials separately in Images & Storage.']
 ];
 
-export function showHelp(dialog: HTMLDialogElement, userGuide = false): void {
+export function showHelp(dialog: HTMLDialogElement, userGuide = false, topic?: string): void {
   dialog.replaceChildren(); dialog.setAttribute('aria-label', userGuide ? t('Markfine 帮助', 'Markfine Help') : t('快捷键说明', 'Keyboard shortcuts'));
   const header = document.createElement('header'); header.className = 'help-header';
   const title = document.createElement('h2'); title.textContent = userGuide ? t('Markfine 帮助', 'Markfine Help') : t('快捷键说明', 'Keyboard shortcuts'); title.tabIndex = -1; title.autofocus = true;
   const close = document.createElement('button'); close.textContent = t('完成', 'Done'); close.onclick = () => dialog.close(); header.append(title, close); dialog.append(header);
   if (userGuide) for (const [zh, en, textZH, textEN] of guide) {
     const section = document.createElement('section'), heading = document.createElement('h3'), text = document.createElement('p');
+    section.dataset.topic = en;
     heading.textContent = t(zh, en); text.textContent = t(textZH, textEN); section.append(heading, text); dialog.append(section);
   } else {
     const legend = document.createElement('p'); legend.textContent = '⌘ Command · ⌥ Option · ⇧ Shift · ⌃ Control'; dialog.append(legend);
@@ -113,4 +120,5 @@ export function showHelp(dialog: HTMLDialogElement, userGuide = false): void {
     }
   }
   if (!dialog.open) dialog.showModal(); title.focus({ preventScroll: true }); dialog.scrollTop = 0;
+  if (topic) [...dialog.querySelectorAll('section')].find(section => section.dataset.topic === topic)?.scrollIntoView({ block: 'start' });
 }

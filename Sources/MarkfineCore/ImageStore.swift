@@ -43,6 +43,7 @@ private final class ImageFD: @unchecked Sendable {
 public actor ImageStore {
     private struct Document {
         var url: URL?
+        var previewDirectory: (url: URL, identity: FileIdentity)?
         var staged: Set<String> = []
         var destination: URL?
         var migrated: [String: String] = [:]
@@ -80,14 +81,19 @@ public actor ImageStore {
         if documents[id] == nil {
             let folder = session.appendingPathComponent(id, isDirectory: true)
             guard mkdir(folder.path, 0o700) == 0 else { throw ImageStoreFailure.unavailable }
-            documents[id] = Document(url: url)
-        } else { documents[id]?.url = url }
+            documents[id] = Document(url: url, previewDirectory: Self.bindPreviewDirectory(url))
+        } else if documents[id]?.url != url {
+            documents[id]?.url = url; documents[id]?.previewDirectory = Self.bindPreviewDirectory(url)
+        }
     }
 
     public func setURL(_ id: String, url: URL) throws {
         guard documents[id] != nil else { throw ImageStoreFailure.denied }
-        documents[id]?.url = url
+        if documents[id]?.url != url {
+            documents[id]?.url = url; documents[id]?.previewDirectory = Self.bindPreviewDirectory(url)
+        }
     }
+
 
     /// Materialize one explicitly copied local file off the UI actor, before
     /// staging or uploading. Retries then use the same immutable bytes.
@@ -232,9 +238,8 @@ public actor ImageStore {
         guard let url = document.url else { throw ImageStoreFailure.denied }
         let root = url.deletingLastPathComponent().resolvingSymlinksInPath()
         let resolved = root.appendingPathComponent(path).resolvingSymlinksInPath()
-        let rootParts = root.pathComponents, parts = resolved.pathComponents
-        guard parts.count > rootParts.count, Array(parts.prefix(rootParts.count)) == rootParts else { throw ImageStoreFailure.denied }
-        return (root, parts.dropFirst(rootParts.count).joined(separator: "/"))
+        guard let relative = Self.relative(resolved, to: root) else { throw ImageStoreFailure.denied }
+        return (root, relative)
     }
 
     /// A clipboard path is text, not a file grant. Resolve it using the same
@@ -304,6 +309,54 @@ public actor ImageStore {
               value.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw ImageStoreFailure.denied }
         return value
     }
+    private static func relative(_ child: URL, to root: URL) -> String? {
+        let prefix = root.path == "/" ? "/" : root.path + "/"
+        return child.path.hasPrefix(prefix) && child.path.count > prefix.count ? String(child.path.dropFirst(prefix.count)) : nil
+    }
+    private static func bindPreviewDirectory(_ url: URL?) -> (URL, FileIdentity)? {
+        guard let directory = url?.deletingLastPathComponent().resolvingSymlinksInPath(),
+              let descriptor = try? openDirectory(directory) else { return nil }
+        var statInfo = stat()
+        guard fstat(descriptor.value, &statInfo) == 0 else { return nil }
+        return (directory, FileIdentity(statInfo))
+    }
+    private func previewLocation(_ id: String, source: String, workspace: WorkspaceImageRoot?,
+                                 allowExternal: Bool) throws -> (root: URL, path: String, identity: FileIdentity?) {
+        guard let document = documents[id], case let .local(path)? = PreviewImageReference(source) else { throw PreviewImageFailure.unsupported }
+        if path.hasPrefix("markfine-staging/") {
+            let name = String(path.dropFirst("markfine-staging/".count))
+            guard document.staged.contains(name) else { throw PreviewImageFailure.unavailable }
+            return (session.appendingPathComponent(id, isDirectory: true), name, nil)
+        }
+        let directory = document.previewDirectory?.url
+        let candidate: URL
+        if path.hasPrefix("/") { candidate = URL(fileURLWithPath: path) }
+        else if let directory { candidate = directory.appendingPathComponent(path) }
+        else { throw document.url == nil ? PreviewImageFailure.noLocation : PreviewImageFailure.unavailable }
+        // Normalize .. and resolve existing aliases, then check the real target.
+        // The descriptor reader below refuses a swapped link at every component.
+        let target = candidate.standardizedFileURL.resolvingSymlinksInPath()
+        guard Self.relative(target, to: root.resolvingSymlinksInPath()) == nil else { throw PreviewImageFailure.unavailable }
+        if let bound = document.previewDirectory, let relative = Self.relative(target, to: bound.url) { return (bound.url, relative, bound.identity) }
+        if let workspace, let directory, (directory.path == workspace.root.path || Self.relative(directory, to: workspace.root) != nil),
+           let relative = Self.relative(target, to: workspace.root) { return (workspace.root, relative, workspace.identity) }
+        guard allowExternal, let relative = Self.relative(target, to: URL(fileURLWithPath: "/")) else { throw PreviewImageFailure.localPolicy }
+        return (URL(fileURLWithPath: "/"), relative, nil)
+    }
+    public func previewPath(documentID: String, source: String, workspace: WorkspaceImageRoot?,
+                            allowExternal: Bool) throws -> String {
+        let location = try previewLocation(documentID, source: source, workspace: workspace, allowExternal: allowExternal)
+        return location.root.appendingPathComponent(location.path).path
+    }
+    public func readPreview(documentID: String, source: String, workspace: WorkspaceImageRoot?,
+                            allowExternal: Bool) throws -> LocalImage {
+        let location = try previewLocation(documentID, source: source, workspace: workspace, allowExternal: allowExternal)
+        let data: Data
+        do { data = try Self.readData(root: location.root, relative: location.path, preview: true, identity: location.identity) }
+        catch { throw PreviewImageFailure.unavailable }
+        do { return try Self.validatedImage(data) }
+        catch { throw PreviewImageFailure.unsupported }
+    }
     private static func escapeComponent(_ text: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         return text.unicodeScalars.map { scalar in
@@ -337,9 +390,14 @@ public actor ImageStore {
         }
         return directory
     }
-    private static func readData(root: URL, relative: String) throws -> Data {
-        let parts = try checkedPath(relative).split(separator: "/").map(String.init)
+    private static func readData(root: URL, relative: String, preview: Bool = false, identity: FileIdentity? = nil) throws -> Data {
+        let parts = try (preview ? relative : checkedPath(relative)).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw ImageStoreFailure.denied }
         var directory = try openDirectory(root)
+        if let identity {
+            var info = stat()
+            guard fstat(directory.value, &info) == 0, FileIdentity(info) == identity else { throw ImageStoreFailure.denied }
+        }
         for component in parts.dropLast() {
             let next = openat(directory.value, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard next >= 0 else { throw ImageStoreFailure.denied }

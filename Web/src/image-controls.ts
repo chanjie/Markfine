@@ -1,7 +1,7 @@
 import { fittedImageWidth,imageOccurrences,imageWidthChange,type ImageOccurrence } from './image-syntax';
 import type { ResourceChange } from './migration';
 import { contextMenu, type MenuAction } from './context-menu';
-import { localImageURL } from './renderer';
+import { interactiveImage } from './renderer';
 import { t } from './localization';
 
 export function isPreviewImage(target: EventTarget | null): boolean {
@@ -44,7 +44,8 @@ export class ImageControls {
       const image=target instanceof HTMLImageElement?target:undefined;
       const resource=image?.getAttribute('src')??'';
       const ready=!!image?.naturalWidth && new TextEncoder().encode(resource).length<=12_000;
-      const local=localImageURL(source,id);
+      const decision=interactiveImage(id,source);
+      const local=decision.local ? decision.url : null;
       const remote=/^https?:\/\//i.test(source);
       const copyPath=!!local && new TextEncoder().encode(local).length<=12_000;
       const current=()=>target.isConnected&&this.host.canCopy(id);

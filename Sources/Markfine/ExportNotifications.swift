@@ -8,13 +8,13 @@ final class ExportNotifications: NSObject, UNUserNotificationCenterDelegate {
     var diagnostic: ((String, Error?) -> Void)?
     var unavailable: (() -> Void)?
     var reveal: ((URL) -> Void)?
-    var updateSelected: ((PublishedRelease, Bool) -> Void)?
+    var updateSelected: (() -> Void)?
     nonisolated private static let updateCategories = ["markfine.release.zh", "markfine.release.en"]
     nonisolated private static let viewRelease = "markfine.viewRelease"
     private var asked = false
     func activate() {
         let center = UNUserNotificationCenter.current(); center.delegate = self
-        center.setNotificationCategories(Set(zip(Self.updateCategories, ["查看版本", "View Release"]).map { id, title in
+        center.setNotificationCategories(Set(zip(Self.updateCategories, ["查看更新说明", "View Release Notes"]).map { id, title in
             UNNotificationCategory(identifier: id, actions: [
                 UNNotificationAction(identifier: Self.viewRelease, title: title, options: [.foreground])
             ], intentIdentifiers: [])
@@ -40,7 +40,7 @@ final class ExportNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard stillEnabled(), settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
         let content = UNMutableNotificationContent()
         content.title = english ? "Markfine update available" : "Markfine 有新版本"
-        content.body = english ? "Version \(release.version.number) is available on GitHub." : "版本 \(release.version.number) 已在 GitHub 发布。"
+        content.body = english ? "Version \(release.version.number) is available. View the release notes in Markfine." : "版本 \(release.version.number) 可用。可在 Markfine 中查看更新说明。"
         content.categoryIdentifier = Self.updateCategories[english ? 1 : 0]
         content.userInfo = ["releaseTag": release.tag]
         do {
@@ -68,8 +68,8 @@ final class ExportNotifications: NSObject, UNUserNotificationCenterDelegate {
         let action = response.actionIdentifier
         if Self.updateCategories.contains(content.categoryIdentifier) {
             guard action == Self.viewRelease || action == UNNotificationDefaultActionIdentifier,
-                  let tag = content.userInfo["releaseTag"] as? String, let release = PublishedRelease(tag: tag) else { return }
-            await MainActor.run { self.updateSelected?(release, action == Self.viewRelease) }
+                   let tag = content.userInfo["releaseTag"] as? String, PublishedRelease(tag: tag) != nil else { return }
+            await MainActor.run { self.updateSelected?() }
             return
         }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,

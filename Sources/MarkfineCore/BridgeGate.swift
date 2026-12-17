@@ -25,7 +25,8 @@ public struct BridgeGate {
         let common: Set<String> = ["protocolVersion", "sessionID", "capability", "kind"]
         let fields: Set<String>
         switch kind {
-        case "ready", "new", "open", "loadMermaid", "closeEmptyWindow", "clearRecent", "home": fields = []
+        case "ready", "new", "open", "loadMermaid", "closeEmptyWindow", "clearRecent", "home", "openImageSettings": fields = []
+        case "loadImages": fields = ["documentID", "scope", "sources"]
         case "workspaceChildren": fields = ["folderID", "generation", "showAll", "requestID"]
         case "workspaceMetadata": fields = ["entryIDs", "generation", "requestID"]
         case "openWorkspaceEntry": fields = ["entryID", "generation", "requestID"]
@@ -70,6 +71,12 @@ public struct BridgeGate {
             guard let snapshot = object["snapshot"] as? String, snapshot.utf8.count <= TextDocument.maximumBridgeBytes else { throw BridgeFailure.malformed }
         }
         if kind == "resolvePaste", !["retry", "local"].contains(object["action"] as? String ?? "") { throw BridgeFailure.malformed }
+        if kind == "loadImages" {
+            guard ["local", "remote", "all"].contains(object["scope"] as? String ?? ""),
+                  let sources = object["sources"] as? [String], (1...2048).contains(sources.count),
+                  Set(sources).count == sources.count, sources.reduce(0, { $0 + $1.utf8.count }) <= 1_048_576,
+                  sources.allSatisfy({ PreviewImageReference($0) != nil }) else { throw BridgeFailure.malformed }
+        }
         func boolean(_ value: Any?) -> Bool {
             guard let number = value as? NSNumber else { return false }
             return CFGetTypeID(number) == CFBooleanGetTypeID()

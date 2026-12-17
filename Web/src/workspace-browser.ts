@@ -3,7 +3,7 @@ import { t, formatTimestamp } from './localization';
 import { fileIcon, fileKind } from './file-icons';
 export interface WorkspaceEntry { id: string; name: string; directory: boolean; markdown: boolean; modified?: number }
 export class WorkspaceBrowser {
-  generation = ''; root?: WorkspaceEntry;
+  generation = ''; viewID = ''; root?: WorkspaceEntry;
   private children = new Map<string, WorkspaceEntry[]>();
   private expanded = new Set<string>();
   private pending = new Map<string, string>();
@@ -24,9 +24,11 @@ export class WorkspaceBrowser {
   }
   receive(message: Record<string, unknown>): boolean {
     if (message.kind === 'workspace') {
-      const value = message.workspace as { generation: string; root: WorkspaceEntry };
+      const value = message.workspace as { generation: string; viewID?: string; root: WorkspaceEntry };
+      this.viewID = value.viewID ?? value.root.id;
+      if (value.generation === this.generation) { this.changed(); return true; }
       this.generation = value.generation; this.root = value.root; this.children.clear(); this.pending.clear(); this.metadataRequests.clear(); this.expanded = new Set([value.root.id]);
-      document.getElementById('files-panel')!.hidden = false; this.load(value.root.id); this.render(); this.changed(); return true;
+      this.load(value.root.id); this.render(); this.changed(); return true;
     }
     if (message.kind === 'workspaceMetadata') {
       if (message.generation !== this.generation || !this.metadataRequests.delete(String(message.requestID))) return true;

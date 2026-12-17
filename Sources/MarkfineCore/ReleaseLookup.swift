@@ -23,12 +23,14 @@ public struct ReleaseVersion: Comparable, Sendable {
 public struct PublishedRelease: Sendable {
     public let tag: String
     public let version: ReleaseVersion
+    public let notes: String?
 
-    public init?(tag: String) {
+    public init?(tag: String, notes: String? = nil) {
         let number = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         guard let version = ReleaseVersion(number) else { return nil }
         self.tag = tag
         self.version = version
+        self.notes = notes.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 
     // The API response never controls the host, route, or asset to open.
@@ -43,6 +45,17 @@ public enum ReleaseLookup {
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
+        let body: String?
+
+        private enum CodingKeys: String, CodingKey { case tag_name, draft, prerelease, body }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            tag_name = try fields.decode(String.self, forKey: .tag_name)
+            draft = try fields.decode(Bool.self, forKey: .draft)
+            prerelease = try fields.decode(Bool.self, forKey: .prerelease)
+            body = try? fields.decode(String.self, forKey: .body)
+        }
     }
     private final class RestrictedSession: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -58,7 +71,8 @@ public enum ReleaseLookup {
     public static func decode(_ data: Data) throws -> PublishedRelease {
         guard data.count <= limit else { throw Failure.unexpectedResponse }
         let metadata = try JSONDecoder().decode(ReleaseMetadata.self, from: data)
-        guard !metadata.draft, !metadata.prerelease, let release = PublishedRelease(tag: metadata.tag_name) else { throw Failure.unexpectedResponse }
+        guard !metadata.draft, !metadata.prerelease,
+              let release = PublishedRelease(tag: metadata.tag_name, notes: metadata.body) else { throw Failure.unexpectedResponse }
         return release
     }
 

@@ -42,34 +42,143 @@ markdown.renderer.rules.code_inline = (tokens, index, options, env, renderer) =>
   `<code>${mappedText(markdown.utils.escapeHtml(tokens[index].content), tokens[index].meta)}</code>` :
   defaultInlineCode(tokens, index, options, env, renderer);
 
+const rasterExtension = /\.(png|jpe?g|gif|webp|tiff?|heic)$/i;
 export function localImageURL(source: string, documentID: string): string | null {
   let decoded: string;
   try { decoded = decodeURIComponent(source); } catch { return null; }
-  if (!decoded || /[\\:%?#\u0000-\u001f]/.test(decoded) || !/\.(png|jpe?g|gif|webp|tiff?|heic)$/i.test(decoded)) return null;
+  if (!decoded || /[\\:%?#\u0000-\u001f]/.test(decoded) || !rasterExtension.test(decoded)) return null;
   const parts = decoded.split('/');
   if (parts.some(part => !part || part === '.' || part === '..')) return null;
   return `markfine://app/image/${encodeURIComponent(documentID)}/${parts.map(encodeURIComponent).join('/')}`;
 }
 
 let remoteImagePrefixes: string[] = [];
+let imageStorageRevision = 0;
 export function configureImageSources(prefixes: unknown): void {
   remoteImagePrefixes = Array.isArray(prefixes) ? prefixes.filter((value): value is string => typeof value === 'string' && value.startsWith('https://') && value.length <= 8192).slice(0,2) : [];
+  imageStorageRevision++;
   cache.clear();
 }
 export function remoteImageURL(source: string, documentID: string): string | null {
   if (!remoteImagePrefixes.some(prefix => source.startsWith(prefix))) return null;
-  const bytes = new TextEncoder().encode(source); if (bytes.length > 8192) return null;
-  return `markfine://app/remote-image/${encodeURIComponent(documentID)}/${btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`;
+  const sourceID = opaqueImageSource(source);
+  return sourceID ? `markfine://app/remote-image/${encodeURIComponent(documentID)}/${sourceID}` : null;
+}
+
+export type ImageFailureReason = 'local-policy' | 'remote-policy' | 'no-location' | 'unavailable' | 'unsupported' | 'network';
+interface InteractiveImagePolicy {
+  revision: string; directory: string | null; workspaceDirectory: string | null;
+  local: boolean; remote: boolean; localOnce: Set<string>; remoteOnce: Set<string>; failures: Map<string, ImageFailureReason>; changes: number;
+}
+const imagePolicies = new Map<string, InteractiveImagePolicy>();
+const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+export function configureImagePolicy(documentID: string, input: unknown): boolean {
+  if (!input || typeof input !== 'object') return false;
+  const value = input as Record<string, unknown>;
+  if (typeof value.revision !== 'string' || !uuid.test(value.revision)) return false;
+  const once = (sources: unknown) => new Set(Array.isArray(sources) ? sources.filter(source => typeof source === 'string') as string[] : []);
+  imagePolicies.set(documentID, { revision: value.revision, directory: typeof value.directory === 'string' ? value.directory : null,
+    workspaceDirectory: typeof value.workspaceDirectory === 'string' ? value.workspaceDirectory : null,
+    local: value.local === true, remote: value.remote === true, localOnce: once(value.localOnce), remoteOnce: once(value.remoteOnce), failures: new Map(), changes: 0 });
+  cache.clear();
+  return true;
+}
+export function clearImagePolicy(documentID: string): void { if (imagePolicies.delete(documentID)) cache.clear(); }
+export function imageRenderStamp(documentID: string): string {
+  const policy = imagePolicies.get(documentID);
+  return `${imageStorageRevision}:${policy?.revision ?? ''}:${policy?.changes ?? 0}`;
+}
+export function rememberImageFailure(documentID: string, revision: string, source: string, reason: unknown): boolean {
+  const policy = imagePolicies.get(documentID);
+  if (!policy || policy.revision !== revision || policy.failures.get(source) === reason ||
+      !['local-policy', 'remote-policy', 'no-location', 'unavailable', 'unsupported', 'network'].includes(String(reason))) return false;
+  if (policy.failures.size >= 2048 && !policy.failures.has(source)) return false;
+  policy.failures.set(source, reason as ImageFailureReason); policy.changes++; cache.clear(); return true;
+}
+function opaqueImageSource(source: string): string | null {
+  const bytes = new TextEncoder().encode(source); if (!bytes.length || bytes.length > 8192) return null;
+  return btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function referenceType(source: string): { kind: 'remote' } | { kind: 'local'; path: string } | null {
+  if (!source || source.length > 8192 || /[\\\u0000-\u001f\u007f-\u009f]/.test(source) || source.startsWith('//')) return null;
+  if (/^https:\/\//i.test(source)) {
+    try {
+      const uri = new URL(source), labels = uri.hostname.toLowerCase().split('.'), suffix = labels.at(-1) ?? '';
+      if (uri.username || uri.password || uri.port || labels.length < 2 ||
+          ['local', 'localhost', 'internal', 'lan', 'home', 'arpa'].includes(suffix) || !/[a-z]/.test(suffix) ||
+          labels.some(label => !/^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/.test(label))) return null;
+      return { kind: 'remote' };
+    } catch { return null; }
+  }
+  const file = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(source);
+  if (!file && /[:?#]/.test(source)) return null;
+  try {
+    const path = decodeURIComponent(file?.[1] ?? source);
+    return rasterExtension.test(path) && !path.startsWith('//') && !/[\\\u0000-\u001f\u007f-\u009f]/.test(path) ? { kind: 'local', path } : null;
+  } catch { return null; }
+}
+function normalizedParts(path: string): string[] {
+  const result: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') result.pop();
+    else if (part && part !== '.') result.push(part);
+  }
+  return result;
+}
+export function interactiveImage(documentID: string, source: string): { url: string | null; reason?: ImageFailureReason; local?: boolean } {
+  const configuredS3 = remoteImageURL(source, documentID);
+  if (configuredS3) return { url: configuredS3 };
+  const policy = imagePolicies.get(documentID), type = referenceType(source);
+  if (!type) return { url: null, reason: 'unsupported' };
+  if (!policy) {
+    return type.kind === 'remote' ? { url: null, reason: 'remote-policy' }
+      : { url: localImageURL(source, documentID), local: true, reason: 'local-policy' };
+  }
+  const failure = policy.failures.get(source);
+  if (failure) return { url: null, reason: failure, local: type.kind === 'local' };
+  if (type.kind === 'remote' && !policy.remote && !policy.remoteOnce.has(source)) return { url: null, reason: 'remote-policy' };
+  if (type.kind === 'local' && !type.path.startsWith('markfine-staging/')) {
+    const absolute = type.path.startsWith('/');
+    if (policy.directory === null && !absolute) return { url: null, reason: 'no-location', local: true };
+    if (!policy.local && !policy.localOnce.has(source)) {
+      const base = policy.directory === null ? null : normalizedParts(policy.directory);
+      const projectDepth = policy.workspaceDirectory?.split('/').filter(Boolean).length ?? 0;
+      const boundary = base?.slice(0, Math.max(0, base.length - projectDepth));
+      const target = normalizedParts(absolute ? type.path : `${policy.directory}/${type.path}`);
+      const inScope = boundary && target.length > boundary.length && boundary.every((part, index) => target[index] === part);
+      if (!inScope) return { url: null, reason: 'local-policy', local: true };
+    }
+  }
+  const opaque = opaqueImageSource(source);
+  return opaque ? { url: `markfine://app/image-preview/${encodeURIComponent(documentID)}/${policy.revision}/${opaque}`, local: type.kind === 'local' }
+    : { url: null, reason: 'unsupported' };
+}
+export function describeImageFailure(reason: ImageFailureReason): string {
+  switch (reason) {
+    case 'local-policy': return t('超出本地图片读取范围', 'Outside the local image scope');
+    case 'remote-policy': return t('远程图片默认不加载', 'Remote images are off by default');
+    case 'no-location': return t('请先保存文档以解析相对路径', 'Save the document to resolve relative paths');
+    case 'network': return t('远程图片加载失败', 'Could not load the remote image');
+    case 'unavailable': return t('图片不存在或无法读取', 'Image not found or unreadable');
+    case 'unsupported': return t('不支持的图片链接或格式', 'Unsupported image link or format');
+  }
+}
+export function imagePlaceholder(source: string, alt: string, reason: ImageFailureReason, boundary = ''): string {
+  const escape = markdown.utils.escapeHtml;
+  return `<span class="image-placeholder" data-image-source="${escape(source)}" data-image-reason="${reason}" role="button" tabindex="0" aria-expanded="false"${boundary}><span class="image-placeholder-icon" aria-hidden="true">▧</span><strong>${escape(alt || t('图片', 'Image'))}</strong> · ${describeImageFailure(reason)} <code>${escape(source)}</code></span>`;
 }
 
 markdown.renderer.rules.image = (tokens, index, _options, env) => {
   const token = tokens[index];
   const source = String(token.attrGet('src') ?? '');
   const { alt, width } = imageLabel(token.content);
-  const url = localImageURL(source, String(env?.documentID ?? '')) ?? remoteImageURL(source, String(env?.documentID ?? ''));
+  const id = String(env?.documentID ?? '');
+  const decision = env?.interactiveImages ? interactiveImage(id, source) : null;
+  const url = decision ? decision.url : localImageURL(source, id) ?? remoteImageURL(source, id);
   const escape = markdown.utils.escapeHtml;
   const boundary = boundaryAttribute(token.meta);
-  if (!url) return `<span class="image-placeholder" data-image-source="${escape(source)}"${boundary}>${t('图片未加载', 'Image not loaded')} · ${escape(alt)} <code>${escape(source)}</code></span>`;
+  if (!url) return decision ? imagePlaceholder(source, alt, decision.reason ?? 'unsupported', boundary)
+    : `<span class="image-placeholder" data-image-source="${escape(source)}"${boundary}>${t('图片未加载', 'Image not loaded')} · ${escape(alt)} <code>${escape(source)}</code></span>`;
   return `<img src="${escape(url)}" alt="${escape(alt)}" data-image-source="${escape(source)}"${width ? ` width="${width}" data-image-width="${width}"` : ''} loading="lazy" decoding="async"${boundary}>`;
 };
 
@@ -130,14 +239,14 @@ export function extractReferences(source: string): References {
 
 const cache = new Map<string, string>();
 export function renderBlock(source: string, documentID: string, context: ReferenceContext = emptyReferences,
-                            syntax?: { node: SyntaxBranch; from: number }, hideComments = false): string {
+                            syntax?: { node: SyntaxBranch; from: number }, hideComments = false, interactiveImages = false): string {
   const projection = syntax ? projectSource(source, syntax.node, syntax.from, markdown.utils.unescapeAll) : undefined;
-  const key = `${t('zh', 'en')}\0${documentID}\0${context.key}\0${hideComments}\0${source}\0${projection?.signature ?? 'unmapped'}`;
+  const key = `${t('zh', 'en')}\0${documentID}\0${context.key}\0${hideComments}\0${interactiveImages}\0${source}\0${projection?.signature ?? 'unmapped'}`;
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   // The block parser may add definitions to env. Never mutate a shared document context.
   const references = Object.assign(Object.create(null), context.references);
-  const env = { documentID, references };
+  const env = { documentID, references, interactiveImages };
   const parsed = markdown.parse(source, env);
   const tokens = hideComments ? withoutComments(parsed) : parsed;
   if (projection) annotateSourceMaps(tokens, projection);
@@ -161,8 +270,8 @@ function withoutComments(tokens: ReturnType<typeof markdown.parse>): ReturnType<
 }
 
 /** Reading and output share the same comment-free rendering; editable source is untouched. */
-export function renderDocument(source: string, documentID: string, context: ReferenceContext = emptyReferences): string {
-  return renderBlock(source, documentID, context, undefined, true);
+export function renderDocument(source: string, documentID: string, context: ReferenceContext = emptyReferences, interactiveImages = false): string {
+  return renderBlock(source, documentID, context, undefined, true, interactiveImages);
 }
 
 export function linkTarget(source: string, context: ReferenceContext = emptyReferences): string | null {

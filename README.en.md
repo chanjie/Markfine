@@ -59,7 +59,7 @@ PDF exports include expandable, navigable heading bookmarks; Word exports retain
 
 Exports default to the reading line spacing and Chinese / English fonts from Preferences. PDF and Word remember adjusted layouts separately after a successful export, and can be restored to follow Preferences.
 
-Return Home without closing open documents or the folder. Remove recent locations individually or in batches, and choose how many to retain.
+Home shows recent files and folders in the center without closing open documents. Collapse the file tree and document outline separately and reopen them from the relevant window edge. The left and right toolbars can be pinned independently.
 
 ### Separate appearance settings for writing and reading
 
@@ -81,7 +81,7 @@ Settings and diagnostic logs are stored locally. Diagnostic logs do not record d
 
 ### Restricted external resources
 
-Ordinary remote images, scripts and fonts referenced by documents are not loaded automatically. Websites you explicitly open are handed to your system browser.
+Ordinary remote images are off by default. Markfine does not load scripts or fonts referenced by documents. For documents you trust, load images once or use separate preferences to enable automatic loading of out-of-scope local images and HTTPS images. Websites you explicitly open are handed to your system browser.
 
 ### You choose where images are stored
 
@@ -94,6 +94,8 @@ S3 credentials are stored in the system Keychain and are not exposed to the web-
 Available for macOS as a universal app for Intel and Apple Silicon.
 
 Markfine is currently a preview release. The app has not been notarized; after confirming that you trust its source, you may need to approve it using the macOS prompts on first launch.
+
+Choose Markfine → Check for Updates to read the latest release notes before deciding whether to download.
 
 ## Documentation
 

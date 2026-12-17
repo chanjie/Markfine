@@ -1,5 +1,5 @@
 import './offline-policy';
-import { Compartment, EditorSelection, EditorState, Transaction, type TransactionSpec } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Transaction, type Text, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { markdownSourceHighlighting } from './markdown-source-highlighting';
@@ -17,7 +17,8 @@ import { formatContext } from './format-context';
 import { tableComposing, tableHasFocus, focusTableSelection, navigateTable, deleteTableCell,tableCopySelection,tableHasRange,tableCellSelection,tableOwnsSelection,formatTableSelection,tableRows } from './table-editor';
 import { tableConstruction } from './markdown-input-state';
 import { sourceTableTab, sourceTableContextMenu } from './table-construction';
-import { renderDocument,configureImageSources } from './renderer';
+import { renderDocument, configureImagePolicy, configureImageSources, clearImagePolicy, rememberImageFailure,
+  interactiveImage, imagePlaceholder, imageRenderStamp } from './renderer';
 import { t, setLanguage, localizePage, formatTimestamp } from './localization';
 import { safeLink } from './links';
 import { installOutlineResize, installScrollIndicators } from './ui-tools';
@@ -92,8 +93,13 @@ export class EditorApplication {
   reading = false;
   private outlineHidden = false;
   private filesHidden = false;
-  private outlineBeforeReading = false;
-  private outlineTimer = 0;
+  private homeVisible = true;
+  private readonly documentPanels = new Map<string, { filesHidden: boolean; outlineHidden: boolean }>();
+  private readonly folderPanels = new Map<string, boolean>();
+  private leftToolsVisible = false;
+  private rightToolsVisible = false;
+  private leftToolsTimer = 0;
+  private rightToolsTimer = 0;
   private centerFrame = 0;
   private pointerSelecting = false;
   private pointerSelection?: { documentID: string; selection: EditorSelection };
@@ -135,6 +141,10 @@ export class EditorApplication {
   private readonly copyHighlight = new CopyHighlight();
   private readonly imageContextSelection = new ImageContextSelection(() => this.view);
   private diagnostics = new Map<string, number>();
+  private readonly dismissedImageNotices = new Set<string>();
+  private readonly imageReferences = new WeakMap<Text, string[]>();
+  private imageReferenceTimer = 0;
+  private blockedImageReferences?: { id: string; doc: Text; stamp: string; local: string[]; remote: string[] };
   private readonly documentTransition = new DocumentTransition(byID('main'), byID('document-title'));
   private readonly imageControls=new ImageControls({
     source:id=>this.documents.get(id)?.state.doc.toString(),
@@ -146,7 +156,7 @@ export class EditorApplication {
     measure:()=>this.view?.requestMeasure()
   });
   private readonly workspaceBrowser = new WorkspaceBrowser((kind, fields) => this.post(kind, fields), (entry, generation, pin) => this.openWorkspaceFile(entry, generation, pin),
-    value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); }, () => { this.applyLayout(); this.renderChrome(); });
+    value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); }, () => {});
 
   constructor() {
     byID('editor').addEventListener('editor-toggle-source', () => this.command('toggleSource'));
@@ -186,10 +196,21 @@ export class EditorApplication {
     byID('clear-recents').onclick = () => byID<HTMLDialogElement>('clear-recents-dialog').showModal();
     byID('cancel-clear-recents').onclick = () => byID<HTMLDialogElement>('clear-recents-dialog').close();
     byID('confirm-clear-recents').onclick = () => { byID<HTMLDialogElement>('clear-recents-dialog').close(); this.post('clearRecent'); };
-    byID('toggle-outline').onclick = () => this.toggleOutline();
-    byID('hide-outline').onclick = () => this.toggleOutline();
-    byID('toggle-files').onclick = () => this.toggleFiles();
-    byID('hide-files').onclick = () => this.toggleFiles();
+    byID('hide-outline').onclick = () => this.setOutlineHidden(true);
+    byID('hide-files').onclick = () => this.setFilesHidden(true);
+    for (const side of ['left', 'right'] as const) {
+      byID(`${side}-collapsed-tools`).onclick = event => this.collapsedToolClick(side, event);
+    }
+    const workspace = document.querySelector<HTMLElement>('.workspace')!;
+    let lastEdge: 'left' | 'right' | undefined;
+    workspace.addEventListener('pointermove', event => {
+      if (event.pointerType === 'touch' || event.buttons) return;
+      const { left, right } = workspace.getBoundingClientRect();
+      const edge = event.clientX - left <= 10 ? 'left' : right - event.clientX <= 10 ? 'right' : undefined;
+      if (edge && edge !== lastEdge) this.revealTools(edge);
+      lastEdge = edge;
+    });
+    workspace.addEventListener('pointerleave', () => { lastEdge = undefined; });
     byID('toggle-reading').onclick = () => this.setReading(!this.reading);
     byID('exit-reading').onclick = () => this.setReading(false);
     byID('toggle-source').onclick = () => this.toggleSource();
@@ -262,6 +283,17 @@ export class EditorApplication {
       this.pointerSelecting = true; this.pointerSelection = { documentID: this.activeID, selection: view.state.selection };
     });
     byID('reader').addEventListener('pointerdown', () => { this.documentTransition.cancel(); this.positionJump++; this.findGeneration++; stopScroll(byID('reader')); });
+    const showImageLink = (event: Event) => {
+      const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.image-placeholder[data-image-source]') : null;
+      if (!target) return;
+      if (event instanceof MouseEvent && (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
+      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault(); event.stopPropagation();
+      if (!this.reading && this.view && activateImageSource(this.view, target)) return;
+      target.setAttribute('aria-expanded', String(target.classList.toggle('reference-visible')));
+    };
+    byID('main').addEventListener('click', showImageLink);
+    byID('main').addEventListener('keydown', showImageLink);
     document.addEventListener('pointerup', () => {
       if (!this.pointerSelecting) return;
       this.pointerSelecting = false;
@@ -295,6 +327,11 @@ export class EditorApplication {
     byID('editor').addEventListener('table-copy',event=>{const detail=(event as CustomEvent<{markdown:string;raw:boolean}>).detail;void this.copyContent(undefined,false,detail.markdown,detail.raw);});
     byID('editor').addEventListener('table-copy-request',event=>{void this.copyContent(undefined,!!(event as CustomEvent<{cut:boolean}>).detail.cut);});
     byID('dismiss-notice').onclick = () => this.setNotice('');
+    byID('dismiss-image-policy').onclick = () => { this.dismissedImageNotices.add(this.activeID); this.updateImagePolicyNotice(); };
+    byID('load-local-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('local'); };
+    byID('load-remote-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('remote'); };
+    byID('load-all-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('all'); };
+    byID('open-image-settings').onclick = event => { if (event.isTrusted) this.post('openImageSettings'); };
     byID('dismiss-recent-notice').onclick = () => this.showRecentOpenNotice('');
     byID('remove-missing-recent').onclick = () => {
       const id = this.missingRecentID;
@@ -346,6 +383,86 @@ export class EditorApplication {
     this.diagnostics.set(event, now); this.post('diagnostic', { event });
   }
   get active(): EditorDocument | undefined { return this.documents.get(this.activeID); }
+  private rememberPanelState(): void {
+    if (this.activeID) this.documentPanels.set(this.activeID, { filesHidden: this.filesHidden, outlineHidden: this.outlineHidden });
+    else if (!this.homeVisible && this.workspaceBrowser.viewID) this.folderPanels.set(this.workspaceBrowser.viewID, this.filesHidden);
+  }
+  private restoreDocumentPanelState(id: string): void {
+    const saved = this.documentPanels.get(id);
+    this.filesHidden = saved?.filesHidden ?? false; this.outlineHidden = saved?.outlineHidden ?? false;
+  }
+  private restoreFolderPanelState(): void {
+    this.filesHidden = this.folderPanels.get(this.workspaceBrowser.viewID) ?? false;
+    this.outlineHidden = false;
+  }
+  private resetToolReveals(): void {
+    clearTimeout(this.leftToolsTimer); clearTimeout(this.rightToolsTimer);
+    this.leftToolsVisible = this.rightToolsVisible = false;
+  }
+  private revealTools(side: 'left' | 'right'): void {
+    if (byID(`${side}-collapsed-tools`).hidden) return;
+    if (side === 'left') {
+      this.leftToolsVisible = true; clearTimeout(this.leftToolsTimer);
+      this.leftToolsTimer = window.setTimeout(() => { this.leftToolsVisible = false; this.renderCollapsedTools(); }, 2_000);
+    } else {
+      this.rightToolsVisible = true; clearTimeout(this.rightToolsTimer);
+      this.rightToolsTimer = window.setTimeout(() => { this.rightToolsVisible = false; this.renderCollapsedTools(); }, 2_000);
+    }
+    this.renderCollapsedTools();
+  }
+  private renderCollapsedTools(): void {
+    const workspace = document.querySelector<HTMLElement>('.workspace')!;
+    const render = (side: 'left' | 'right', element: HTMLElement) => {
+      const items: { label: string; action: string; panel: 'files' | 'outline'; path: string }[] = [];
+      if (!byID('files-panel').hidden && this.filesHidden && this.preferences.filesSide === side) items.push({ label: t('文件', 'Files'), action: t('展开文件树', 'Expand file tree'), panel: 'files', path: 'M2 5h6l2 2h8v10H2zM2 7V3h6l2 2h6v2' });
+      if (!byID('outline-panel').hidden && this.outlineHidden && this.preferences.outlineSide === side) items.push({ label: t('目录', 'Outline'), action: t('展开文档目录', 'Expand document outline'), panel: 'outline', path: 'M3 4h14M3 8h14M3 12h10M3 16h8' });
+      const pinned = this.preferences[side === 'left' ? 'leftToolsPinned' : 'rightToolsPinned'];
+      element.hidden = items.length === 0;
+      workspace.classList.toggle(`${side}-tools-pinned`, !element.hidden && pinned);
+      element.classList.toggle('visible', !element.hidden && (pinned || (side === 'left' ? this.leftToolsVisible : this.rightToolsVisible)));
+      const key = `${this.preferences.locale}:${items.map(item => item.panel).join(',')}`;
+      if (element.dataset.items === key) {
+        const pin = element.querySelector<HTMLButtonElement>('.pin-tool');
+        if (pin) this.labelPin(pin, pinned);
+        return;
+      }
+      element.dataset.items = key; element.replaceChildren();
+      for (const item of items) {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'collapsed-tool'; button.dataset.panel = item.panel;
+        button.setAttribute('aria-label', item.action); button.title = item.action;
+        button.setAttribute('aria-controls', `${item.panel}-panel`); button.setAttribute('aria-expanded', 'false');
+        button.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="${item.path}"/></svg>`;
+        const label = document.createElement('span'); label.textContent = item.label; button.append(label);
+        element.append(button);
+      }
+      if (items.length) {
+        const pin = document.createElement('button'); pin.type = 'button'; pin.className = 'pin-tool'; pin.dataset.pinSide = side;
+        this.labelPin(pin, pinned);
+        pin.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 3 8 0-1 5 3 3-4 1-2 6-2-6-4-1 3-3z"/></svg>'; element.append(pin);
+      }
+    };
+    render('left', byID('left-collapsed-tools')); render('right', byID('right-collapsed-tools'));
+  }
+  private labelPin(pin: HTMLButtonElement, pinned: boolean): void {
+    pin.title = pinned ? t('取消固定工具栏', 'Unpin sidebar tools') : t('固定工具栏', 'Pin sidebar tools');
+    pin.setAttribute('aria-label', pin.title); pin.setAttribute('aria-pressed', String(pinned));
+  }
+  private collapsedToolClick(side: 'left' | 'right', event: Event): void {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-panel],[data-pin-side]') : null;
+    if (!target) return;
+    if (target.dataset.pinSide) {
+      const key = target.dataset.pinSide === 'left' ? 'leftToolsPinned' : 'rightToolsPinned';
+      const value = !this.preferences[key];
+      this.preferences[key] = value;
+      this.persistPreference(key, value);
+      this.revealTools(side);
+      if (event instanceof MouseEvent && event.detail > 0) target.blur();
+      this.applyLayout();
+      return;
+    }
+    if (target.dataset.panel === 'files') { this.setFilesHidden(false); byID('hide-files').focus({ preventScroll: true }); }
+    else if (target.dataset.panel === 'outline') { this.setOutlineHidden(false); byID('hide-outline').focus({ preventScroll: true }); }
+  }
   composing(): boolean { return !!this.view && (this.view.composing || this.view.state.field(composition) || tableComposing(this.view)); }
   setNotice(text: string, autoDismiss = false): void {
     clearTimeout(this.noticeTimer); const generation = ++this.noticeGeneration;
@@ -353,6 +470,70 @@ export class EditorApplication {
     if (text && autoDismiss) this.noticeTimer = window.setTimeout(() => {
       if (generation === this.noticeGeneration) this.setNotice('');
     }, 5_000);
+  }
+  private requestImageAccess(scope: 'local' | 'remote' | 'all'): void {
+    const document = this.active;
+    if (!document || document.unsupported || document.textFile || this.composing()) return;
+    const references = this.blockedImages(document, true);
+    const sources = scope === 'local' ? references.local : scope === 'remote' ? references.remote : [...references.local, ...references.remote];
+    const enc = new TextEncoder();
+    let bytes = 0;
+    const batch = sources.slice(0, 2048).filter(source => { bytes += enc.encode(source).length; return bytes <= 1_048_576; });
+    if (batch.length) this.post('loadImages', { documentID: document.id, scope, sources: batch });
+  }
+  private scheduleImageReferences(): void {
+    clearTimeout(this.imageReferenceTimer);
+    const item = this.active;
+    if (!item || item.unsupported || item.textFile) return;
+    if (this.imageReferences.has(item.state.doc)) { this.updateImagePolicyNotice(); return; }
+    this.imageReferenceTimer = window.setTimeout(() => {
+      if (this.active !== item) return;
+      this.blockedImages(item, true); this.updateImagePolicyNotice();
+    }, 240);
+  }
+  private blockedImages(item: EditorDocument, index = false): { local: string[]; remote: string[] } {
+    const doc = item.state.doc, stamp = imageRenderStamp(item.id);
+    let sources = this.imageReferences.get(doc);
+    if (!sources && index) {
+      const content = doc.toString();
+      sources = content.includes('![') ? imageSources(content) : [];
+      this.imageReferences.set(doc, sources);
+    }
+    const cached = this.blockedImageReferences;
+    if (sources && cached?.id === item.id && cached.doc === doc && cached.stamp === stamp) return cached;
+    const local: string[] = [], remote: string[] = [];
+    for (const source of sources ?? []) {
+      const result = interactiveImage(item.id, source);
+      if (result.url) continue;
+      if (result.reason === 'local-policy') local.push(source);
+      else if (result.reason === 'remote-policy') remote.push(source);
+    }
+    if (sources) this.blockedImageReferences = { id: item.id, doc, stamp, local, remote };
+    return { local, remote };
+  }
+  private updateImagePolicyNotice(): void {
+    const panel = byID('image-policy-notice'), item = this.active;
+    if (!item || item.unsupported || item.textFile || (this.sourceEditing && !this.reading) || this.dismissedImageNotices.has(item.id)) { panel.hidden = true; return; }
+    const blocked = this.blockedImages(item);
+    const local = blocked.local.length > 0, remote = blocked.remote.length > 0;
+    if (!local && !remote) { panel.hidden = true; return; }
+    panel.hidden = false;
+    byID('image-policy-text').textContent = local && remote
+      ? t('部分本地图片超出读取范围；为保护隐私，远程图片默认不加载。', 'Some local images are outside the allowed folders. Remote images are blocked by default for privacy.')
+      : local ? t('为保护本机文件，未加载当前读取范围外的图片。', 'Images outside the allowed folders are blocked to protect your local files.')
+      : t('为保护隐私，未请求此文档中的远程图片。', 'Remote images in this document have not been requested, to protect your privacy.');
+    byID<HTMLButtonElement>('load-local-images').hidden = !local;
+    byID<HTMLButtonElement>('load-remote-images').hidden = !remote;
+    byID<HTMLButtonElement>('load-all-images').hidden = !(local && remote);
+  }
+  private refreshDocumentImages(id: string): void {
+    this.edit(id, { effects: preferencesEffect.of(this.preferences) });
+    if (this.activeID !== id) return;
+    if (this.reading) {
+      const reader = byID('reader'), scroll = reader.scrollTop;
+      this.readingDocument = undefined; this.renderReading(); reader.scrollTop = scroll;
+    }
+    this.updateImagePolicyNotice();
   }
   private copyFeedback(text: string, id: number, duration = 0): void {
     if (id !== this.copyFeedbackID) return;
@@ -396,6 +577,7 @@ export class EditorApplication {
       if (!stale) { this.stalePreviewIDs.delete(id); this.activateOpenedDocument(id, message.fragment, openRequest); this.finishWorkspaceOpen(openRequest, id); }
       return;
     }
+    configureImagePolicy(id, message.imagePolicy);
     const locks = new Compartment(), numbers = new Compartment(), sourceStyles = new Compartment();
     const source = String(message.markdown), separator = source.includes('\r\n') ? '\r\n' : source.includes('\r') ? '\r' : '\n';
     const textFile = message.textFile === true, language = typeof message.language === 'string' ? message.language : '';
@@ -445,6 +627,7 @@ export class EditorApplication {
           this.findGeneration++; if (this.view) stopScroll(this.view.scrollDOM);
           if (!byID('find-panel').hidden) this.highlights.set(byID<HTMLInputElement>('query').value);
           if (!item.unsupported) item.preview = false; item.saves.edited(update.state.doc, update.state.field(lineEndings).key); this.updateCount();
+          if (id === this.activeID) this.scheduleImageReferences();
         }
         // A focus-only blur must not replace a TOC button between mousedown and click.
         if (update.docChanged || update.selectionSet) this.renderOutline();
@@ -483,6 +666,7 @@ export class EditorApplication {
     if (next.closeLocked) return false;
     this.documentTransition.cancel();
     if (id === this.activeID) return true;
+    this.resetToolReveals();
     this.copyHighlight.clear();
     this.copyFeedback('', this.copyFeedbackID); this.copyFeedbackID++;
     this.rememberPosition(); this.resetSearchRoom(); this.dismissResume(); this.findGeneration++; this.positionJump++; this.pendingMatch = undefined;
@@ -494,7 +678,7 @@ export class EditorApplication {
       if (this.reading) previous.readerScroll = byID('reader').scrollTop;
       else { previous.scroll = scroll; previous.scrollLeft = this.view.scrollDOM.scrollLeft; }
     }
-    this.activeID = id;
+    this.activeID = id; this.homeVisible = false; this.restoreDocumentPanelState(id);
     if (this.view) this.view.setState(next.state);
     else this.view = new EditorView({ state: next.state, parent: byID('editor') });
     this.view.scrollDOM.scrollLeft = next.scrollLeft ?? 0;
@@ -509,10 +693,12 @@ export class EditorApplication {
             this.positionJump === jump && this.findGeneration === find && !this.pointerSelecting && !this.composing()) view.scrollDOM.scrollTop = 0;
       } });
     }
-    if (this.reading) { this.pin(next); this.renderReading(); byID('reader').scrollTop = next.readerScroll ?? 0; byID('reader').focus({ preventScroll: true }); }
+    if (this.reading) { this.pin(next); this.renderReading(); byID('reader').scrollTop = next.readerScroll ?? 0; }
+    this.setNotice(''); this.applyLayout(); this.post('activeDocument', { documentID: id });
+    if (this.reading) byID('reader').focus({ preventScroll: true });
     else if (next.unsupported) byID('unsupported').focus();
     else this.view.focus();
-    this.setNotice(''); this.applyLayout(); this.post('activeDocument', { documentID: id });
+    this.scheduleImageReferences();
     // Finish the tab's pending built-in scroll snapshot before subsequent wheel/find actions.
     // A public geometry read flushes CodeMirror's scheduled measure without changing selection.
     if (!this.reading && !next.unsupported) { this.view.coordsAtPos(this.view.state.selection.main.head); this.view.scrollDOM.scrollLeft = next.scrollLeft ?? 0; }
@@ -531,7 +717,7 @@ export class EditorApplication {
     }
     this.hideFind(); this.documentTransition.cancel(); this.copyHighlight.clear(); this.dismissResume();
     this.positionJump++; this.findGeneration++; cancelAnimationFrame(this.centerFrame); this.centerFrame = 0;
-    this.latestOpenRequest = ''; this.openRequests.clear(); this.activeID = '';
+    this.latestOpenRequest = ''; this.openRequests.clear(); this.activeID = ''; this.homeVisible = true; this.resetToolReveals();
     this.post('home'); this.applyLayout(); this.renderChrome(); byID('show-home').focus({ preventScroll: true });
   }
   private switchTab(direction: number): void {
@@ -563,6 +749,7 @@ export class EditorApplication {
     if (action === 'toggleFocus') { this.applyPreferences({ focusMode: !this.preferences.focusMode }); this.persistPreference('focusMode', this.preferences.focusMode); return true; }
     if (action === 'help') { showHelp(byID<HTMLDialogElement>('help-dialog')); return true; }
     if (action === 'userGuide') { showHelp(byID<HTMLDialogElement>('help-dialog'), true); return true; }
+    if (action === 'imageLoadingHelp') { showHelp(byID<HTMLDialogElement>('help-dialog'), true, 'Image loading'); return true; }
     if (action === 'zoomIn' || action === 'zoomOut' || action === 'zoomReset') { this.zoomBy(action === 'zoomReset' ? 1 / this.zoom : action === 'zoomIn' ? 1.1 : 1 / 1.1); return true; }
     if (action === 'toggleOutline') { this.toggleOutline(); return true; }
     if (action === 'toggleFiles') { this.toggleFiles(); return true; }
@@ -882,11 +1069,20 @@ export class EditorApplication {
   }
   private remove(item: EditorDocument): void {
     this.stalePreviewIDs.delete(item.id);
+    clearImagePolicy(item.id);
+    this.dismissedImageNotices.delete(item.id);
+    this.documentPanels.delete(item.id); this.collapsed.delete(item.id);
     item.unsubscribe(); item.saves.dispose(); this.documents.delete(item.id);
     if (this.activeID === item.id) {
       this.dismissResume();
-      this.activeID = ''; const next = this.documents.keys().next().value;
-      if (next) this.activate(next); else { this.hideFind(); this.view?.destroy(); this.view = null; byID('editor').replaceChildren(); if (this.reading) this.setReading(false); }
+      this.activeID = ''; const next = [...this.documents.keys()].find(id => !this.stalePreviewIDs.has(id));
+      if (next) this.activate(next);
+      else {
+        this.hideFind(); this.view?.destroy(); this.view = null; byID('editor').replaceChildren();
+        if (this.reading) this.setReading(false);
+        this.homeVisible = !this.workspaceBrowser.root; this.restoreFolderPanelState(); this.resetToolReveals();
+        this.post('home');
+      }
     }
   }
   private async closeAll(requestID: string): Promise<void> {
@@ -916,8 +1112,19 @@ export class EditorApplication {
     for (const placeholder of element.querySelectorAll<HTMLElement>('.image-placeholder[data-image-source]')) this.imageControls.bindCopyMenu(placeholder, documentID);
     for (const image of element.querySelectorAll<HTMLImageElement>('img')) {
       // Reading is a complete local render; do not leave document images waiting on editor viewport activity.
-      image.loading = this.reading ? 'eager' : 'lazy';
-      image.onerror = () => { this.diagnostic('imageFailure'); image.classList.add('image-error'); image.title = t('图片暂不可用，请检查资源或存储访问设置。', 'Image unavailable. Check the resource or storage access settings.'); };
+      const source = image.dataset.imageSource;
+      const ordinaryRemote = source && /^https:/i.test(source) && image.getAttribute('src')?.startsWith('markfine://app/image-preview/');
+      image.loading = this.reading && !ordinaryRemote ? 'eager' : 'lazy';
+      image.onerror = () => {
+        if (!image.isConnected || !source) return;
+        this.diagnostic('imageFailure');
+        const template = document.createElement('template');
+        template.innerHTML = imagePlaceholder(source, image.alt, interactiveImage(documentID, source).reason ?? 'unavailable');
+        const placeholder = template.content.firstElementChild as HTMLElement;
+        this.imageControls.bindCopyMenu(placeholder, documentID);
+        (image.closest('.image-frame') ?? image).replaceWith(placeholder);
+        this.view?.requestMeasure();
+      };
       const size = () => {
         this.imageControls.fit(image);
         this.view?.requestMeasure();
@@ -947,6 +1154,7 @@ export class EditorApplication {
       }); this.diagramPromises.set(diagram, promise); return promise; };
       if (retained) this.diagramTimers.set(diagram, window.setTimeout(render, 160)); else render();
     }
+    this.updateImagePolicyNotice();
   }
   private updateCount(): void {
     const item = this.active;
@@ -955,32 +1163,33 @@ export class EditorApplication {
     this.updateFindCount();
   }
   private toggleOutline(): void {
-    if (this.reading || !this.active || this.active.unsupported || this.active.textFile) return;
-    this.outlineHidden = !this.outlineHidden;
-    clearTimeout(this.outlineTimer);
-    if (this.outlineHidden) {
-      byID('outline-panel').classList.add('collapsed'); byID('outline').inert = true;
-      this.outlineTimer = window.setTimeout(() => { if (this.outlineHidden) byID('outline').hidden = true; }, 240);
-    } else {
-      byID('outline').hidden = false; byID('outline').inert = false;
-      // Commit the collapsed geometry before transitioning back; state must not depend on a future frame.
-      byID('outline').getBoundingClientRect(); byID('outline-panel').classList.remove('collapsed');
-      this.outlineTimer = window.setTimeout(() => {
-        if (this.outlineHidden) return;
-        for (const element of [byID('outline-panel'), byID('outline')]) for (const animation of element.getAnimations()) animation.finish();
-        this.view?.requestMeasure();
-      }, 240);
-    }
-    byID('toggle-outline').setAttribute('aria-expanded', String(!this.outlineHidden));
-    this.view?.requestMeasure();
+    this.setOutlineHidden(!this.outlineHidden);
+  }
+  private setOutlineHidden(hidden: boolean): void {
+    if (byID('outline-panel').hidden || this.outlineHidden === hidden) return;
+    this.outlineHidden = hidden; this.rememberPanelState(); this.renderNavigation();
+    if (hidden) this.revealTools(this.preferences.outlineSide);
+    this.applyLayout();
   }
   private toggleFiles(): void {
     if (this.reading || !this.workspaceBrowser.root) return;
-    this.filesHidden = !this.filesHidden;
-    byID('files-panel').classList.toggle('collapsed', this.filesHidden);
-    byID('files-content').inert = this.filesHidden;
-    byID('toggle-files').setAttribute('aria-expanded', String(!this.filesHidden));
-    this.view?.requestMeasure();
+    this.setFilesHidden(!this.filesHidden);
+  }
+  private setFilesHidden(hidden: boolean): void {
+    if (byID('files-panel').hidden || this.filesHidden === hidden) return;
+    this.filesHidden = hidden; this.rememberPanelState(); this.renderNavigation();
+    if (hidden) this.revealTools(this.preferences.filesSide);
+    this.applyLayout();
+  }
+  private renderNavigation(): void {
+    const item = this.active, files = byID('files-panel'), outline = byID('outline-panel');
+    files.hidden = this.homeVisible || this.reading || !this.workspaceBrowser.root;
+    outline.hidden = !item || item.unsupported || item.textFile || !item.state.field(documentOutline, false)?.length;
+    files.classList.toggle('collapsed', this.filesHidden); byID('files-content').inert = this.filesHidden;
+    outline.classList.toggle('collapsed', this.outlineHidden); byID('outline').inert = this.outlineHidden;
+    byID('hide-files').textContent = this.preferences.filesSide === 'left' ? '‹' : '›';
+    byID('hide-outline').textContent = this.preferences.outlineSide === 'left' ? '‹' : '›';
+    this.renderCollapsedTools();
   }
   private scheduleHint(): void {
     clearTimeout(this.hintTimer); byID('format-hint').textContent = '';
@@ -992,6 +1201,7 @@ export class EditorApplication {
   private renderOutline(): void {
     const tree = byID('outline-tree'); tree.replaceChildren();
     const item = this.active;
+    this.renderNavigation();
     if (!item || item.textFile || item.unsupported) { byID('outline-empty').hidden = false; return; }
     const headings = item.state.field(documentOutline), collapsed = this.collapsed.get(item.id) ?? new Set<number>();
     this.collapsed.set(item.id, collapsed);
@@ -1057,15 +1267,11 @@ export class EditorApplication {
     const item = this.active;
     document.body.classList.toggle('text-file', !!item?.textFile);
     document.body.classList.toggle('no-document', !item || item.unsupported);
-    byID('outline-panel').hidden = !item || item.unsupported || item.textFile;
-    byID('toggle-outline').hidden = !item || item.unsupported || item.textFile;
-    byID('toggle-files').hidden = !this.workspaceBrowser.root;
-    byID('toggle-files').setAttribute('aria-expanded', String(!this.filesHidden));
-    byID('files-content').inert = this.filesHidden || this.reading;
-    byID('recent-panel').hidden = !!item;
-    byID('empty').hidden = !!item;
-    byID('show-home').setAttribute('aria-pressed', String(!item));
-    if (!item && !this.wasEmpty) renderEmptyState(true); this.wasEmpty = !item;
+    const home = !item && (this.homeVisible || !this.workspaceBrowser.root);
+    byID('recent-panel').hidden = !home;
+    byID('empty').hidden = !!item || home;
+    byID('show-home').setAttribute('aria-pressed', String(home));
+    if (!item && !home && !this.wasEmpty) renderEmptyState(true); this.wasEmpty = !item;
     byID<HTMLButtonElement>('toggle-reading').disabled = !item || item.unsupported;
     byID<HTMLButtonElement>('toggle-source').disabled = !item || item.unsupported || item.textFile;
     byID<HTMLButtonElement>('zoom-button').disabled = !item || item.unsupported;
@@ -1082,7 +1288,7 @@ export class EditorApplication {
     const labels = { loaded: '已打开', saving: '正在保存 · 可以继续输入', saved: '已保存', failure: '保存失败 · 编辑已保留', cancelled: '保存已取消', conflict: '检测到外部变更 · 未覆盖', unconfirmed: '保存结果未确认 · 请保留文档' };
     const english = { loaded: 'Opened', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
     byID('status').textContent = item ? item.saves.error || `${t(labels[item.saves.state], english[item.saves.state])}${item.saves.dirty ? t(' · 有未保存修改', ' · Unsaved changes') : ''}${item.savedAt ? ' · ' + formatTimestamp(item.savedAt, this.preferences.timeZone) : ''}` : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
-    this.updateCount(); this.renderOutline(); this.scheduleHint();
+    this.updateCount(); this.renderOutline(); this.scheduleHint(); this.updateImagePolicyNotice();
   }
   receive(message: Record<string, unknown>): boolean {
     if (message.protocolVersion !== 1 || message.sessionID !== context.sessionID) return false;
@@ -1092,13 +1298,32 @@ export class EditorApplication {
       for(const item of this.documents.values())this.edit(item.id,{effects:preferencesEffect.of(this.preferences)});
       this.readingDocument=undefined;if(this.reading)this.renderReading();return true;
     }
+    if (kind === 'imagePolicies') {
+      for (const [id, value] of Object.entries(message.policies as Record<string, unknown> ?? {})) {
+        if (!this.documents.has(id) || !configureImagePolicy(id, value)) continue;
+        this.dismissedImageNotices.delete(id); this.refreshDocumentImages(id);
+      }
+      return true;
+    }
+    if (kind === 'imagePreviewFailure') {
+      const id = String(message.documentID);
+      if (this.documents.has(id) && rememberImageFailure(id, String(message.revision), String(message.source), message.reason)) this.refreshDocumentImages(id);
+      return true;
+    }
     if (kind === 'recentLocations') { this.renderRecent((message.items ?? []) as RecentItem[]); return true; }
     if (kind === 'recentOpenFailure') {
       this.showRecentOpenNotice(String(message.text), typeof message.entryID === 'string' ? message.entryID : '');
       return true;
     }
     if (kind === 'clearPositions') { for (const item of this.documents.values()) item.resume = undefined; this.dismissResume(); return true; }
-    if (this.workspaceBrowser.receive(message)) { if (kind === 'workspace') { this.latestOpenRequest = ''; this.openRequests.clear(); this.cleanupStalePreviews(''); } return true; }
+    if (this.workspaceBrowser.receive(message)) {
+      if (kind === 'workspace') {
+        this.latestOpenRequest = ''; this.openRequests.clear(); this.cleanupStalePreviews('');
+        if (!this.active && message.showFolder !== false) { this.homeVisible = false; this.restoreFolderPanelState(); this.resetToolReveals(); }
+        this.renderChrome(); this.applyLayout();
+      }
+      return true;
+    }
     if (kind === 'openFailed') { if (message.openRequestID === this.latestOpenRequest) this.finishWorkspaceOpen(String(message.openRequestID), ''); return true; }
     if (kind === 'initialize' && !this.initialized) {
       this.initialized = true;
@@ -1131,7 +1356,8 @@ export class EditorApplication {
       if (permitted) {
         this.documentTransition.cancel();
         for (const item of this.documents.values()) { item.unsubscribe(); item.saves.dispose(); }
-        this.documents.clear(); this.stalePreviewIDs.clear(); this.activeID = ''; this.view?.destroy(); this.view = null; byID('editor').replaceChildren();
+        this.documents.clear(); this.documentPanels.clear(); this.stalePreviewIDs.clear(); this.activeID = ''; this.homeVisible = true;
+        this.view?.destroy(); this.view = null; byID('editor').replaceChildren();
       }
       else { for (const item of this.documents.values()) { item.closeLocked = false; this.lock(item); } this.setNotice(t('关闭/退出已取消，所有编辑保持打开', 'Close / Quit cancelled. All documents remain open')); }
       this.closing = false; this.renderChrome();
@@ -1207,8 +1433,6 @@ export class EditorApplication {
     this.rememberPosition(); this.resetSearchRoom(); this.positionJump++; this.findGeneration++; this.highlights.clear();
     if (enabled) {
       this.pin(this.active!);
-      this.outlineBeforeReading = this.outlineHidden;
-      if (this.outlineHidden && !this.active?.textFile) this.toggleOutline();
       this.readingPosition = this.active!.state.selection.main.head;
       if (this.view) { this.active!.scroll = this.viewportSnapshot(); this.active!.scrollLeft = this.view.scrollDOM.scrollLeft; stopScroll(this.view.scrollDOM); }
       byID('find-panel').hidden = true;
@@ -1223,7 +1447,6 @@ export class EditorApplication {
     this.applyLayout();
     if (enabled) { this.renderReading(); byID('reader').scrollTop = this.active!.readerScroll ?? 0; byID('reader').focus({ preventScroll: true }); }
     else {
-      if (this.outlineBeforeReading && !this.outlineHidden) this.toggleOutline();
       this.view?.focus(); this.scheduleCenter();
     }
     this.renderChrome();
@@ -1237,7 +1460,7 @@ export class EditorApplication {
     const content = byID('reader-content');
     content.classList.toggle('text-preview', item.textFile);
     if (item.textFile) { content.replaceChildren(renderText(item.state.doc.toString(), item.language)); return; }
-    content.innerHTML = renderDocument(item.state.doc.toString(), item.id);
+    content.innerHTML = renderDocument(item.state.doc.toString(), item.id, undefined, true);
     for (const node of content.querySelectorAll<HTMLElement>('[data-source-line]')) node.dataset.line = String(Number(node.dataset.sourceLine) + 1);
     for (const heading of headingTargets(item.state.doc.toString())) {
       const element = content.querySelector<HTMLElement>(`h${heading.level}[data-source-line="${heading.line}"]`);

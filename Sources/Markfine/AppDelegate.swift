@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private let settings = ApplicationSettings()
     private let imageStorage = S3Settings(vault: KeychainVault())
     private var remoteImages: S3ImageService!
+    private let ordinaryRemoteImages = RemoteImageService()
     private lazy var preferencesController = PreferencesController(settings: settings, storage: imageStorage)
     private lazy var outputController = DocumentOutputController(settings: settings)
     private let notifications = ExportNotifications()
@@ -61,6 +62,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var availableRelease: PublishedRelease?
     private var viewReleaseMenuItem: NSMenuItem?
     private var pendingUpdateStatus: (UpdateChecks.Result, Bool)?
+    private var pendingUpdateNotes = false
+    private struct TemporaryImageAccess {
+        var local: Set<String> = []
+        var remote: Set<String> = []
+    }
+    private var temporaryImageAccess: [String: TemporaryImageAccess] = [:]
+    private var imageRevisions: [String: String] = [:]
+    private var activeImageRoot: WorkspaceImageRoot?
+    private var homeRevision = UUID()
+    private var priorImageSettings = (local: false, remote: false)
     private var pendingExportLocationNotice = false
     private var pendingExportReveal: URL?
     private var preferences: [String: Any] { settings.values }
@@ -96,14 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             guard let self else { return }
             if self.initialLoadFinished { self.revealExport(url) } else { self.pendingExportReveal = url }
         }
-        notifications.updateSelected = { [weak self] release, shouldOpen in
-            guard let self else { return }
-            if shouldOpen { self.openRelease(release) }
-            else {
-                self.setAvailableRelease(release)
-                self.queueUpdateStatus(.available(release), manual: true)
-            }
-        }
+        notifications.updateSelected = { [weak self] in self?.showUpdateNotes() }
         notifications.activate()
     }
     private func revealExport(_ url: URL) {
@@ -123,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         notifications.diagnostic = { [weak self] event, error in self?.record(event, error, level: "warning") }
         images = try ImageStore(root: base.appendingPathComponent("Staging", isDirectory: true), sessionID: sessionID)
         remoteImages = S3ImageService(settings: imageStorage, images: images)
+        priorImageSettings = (settings.externalLocalImages, settings.remoteImages)
         await images.cleanStaleSessions()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -130,8 +135,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         // optional website-reputation lookup service; CSP and native navigation gates stay on.
         configuration.preferences.isFraudulentWebsiteWarningEnabled = false
         configuration.setURLSchemeHandler(EditorScheme(resources: resources, images: images, diagnostic: { [weak self] error in self?.record("resourceReadFailure", error) }, remoteImage: { [weak self] id, source in
-            guard let self, self.documents[id] != nil else { throw ImageStoreFailure.denied }
+            guard let self, self.documents[id]?.isMarkdown == true else { throw ImageStoreFailure.denied }
             return try await self.remoteImages.read(documentID: id, source: source)
+        }, previewImage: { [weak self] request in
+            guard let self else { throw CancellationError() }
+            return try await self.readPreviewImage(request)
+        }, previewFailure: { [weak self] request, failure in
+            guard let self, self.imageRevisions[request.documentID] == request.revision else { return }
+            self.emit(["kind": "imagePreviewFailure", "documentID": request.documentID, "revision": request.revision,
+                       "source": request.source, "reason": failure.rawValue])
         }), forURLScheme: "markfine")
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(self, contentWorld: world, name: "markfine")
@@ -171,11 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func configureWindow() {
-        // Keep a real AppKit title bar, permanently outside the WebView. A transparent
-        // full-size WK content view swallows title-bar dragging/double-click preferences.
+        // Keep the native title bar permanently outside the WebView.
         let window = NSWindow(contentRect: webView.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = ""
-        window.titlebarAppearsTransparent = true
+        // Keep the standard AppKit title bar. A transparent title bar routes blank-area
+        // double-clicks through the window-drag path instead of macOS zoom/fill handling.
+        window.titlebarAppearsTransparent = false
         window.titlebarSeparatorStyle = .none
         window.tabbingMode = .disallowed // Documents use the editor's existing tabs, not a second native tab bar.
         window.backgroundColor = NSColor(name: nil) { appearance in
@@ -247,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let app = menu("Markfine")
         app.addItem(withTitle: l("关于 Markfine"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
         add(settings.text("检查更新…", "Check for Updates…"), key: "", action: "checkUpdates", to: app)
-        let viewRelease = NSMenuItem(title: settings.text("查看新版…", "View New Release…"), action: #selector(viewAvailableRelease(_:)), keyEquivalent: "")
+        let viewRelease = NSMenuItem(title: settings.text("查看更新说明…", "View Release Notes…"), action: #selector(viewAvailableRelease(_:)), keyEquivalent: "")
         viewRelease.target = self; viewRelease.isHidden = availableRelease == nil
         app.addItem(viewRelease); viewReleaseMenuItem = viewRelease
         add("首选项…", key: ",", action: "preferences", to: app)
@@ -362,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
-    private func showPreferences() {
+    private func showPreferences(tab: String? = nil) {
         preferencesController.onStorageChange = { [weak self] in self?.storageChanged() }
         preferencesController.onUpdateChecksChange = { [weak self] in
             guard let self else { return }
@@ -371,7 +384,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 Task { await self.notifications.prepare(); self.updates.refresh() }
             } else { self.refreshUpdateChecks() }
         }
-        preferencesController.onChange = { [weak self] in self?.preferencesChanged() }; preferencesController.show()
+        preferencesController.onImageHelp = { [weak self] in
+            guard let self else { return }
+            self.window?.makeKeyAndOrderFront(nil)
+            self.emit(["kind": "hostCommand", "action": "imageLoadingHelp"])
+        }
+        preferencesController.onChange = { [weak self] in self?.preferencesChanged() }; preferencesController.show(tab: tab)
     }
     private func storageChanged() {
         if pasteUsesS3, !pasteAwaitingDecision, let current = pasteTask { cancelPaste(id: current.id, documentID: current.documentID) }
@@ -383,6 +401,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         refreshUpdateChecks()
         recent.enforceLimit()
         emit(["kind": "preferences", "preferences": preferences]); configureMenu(); updateWindowTitle(); updateBackground()
+        let images = (local: settings.externalLocalImages, remote: settings.remoteImages)
+        if images != priorImageSettings { priorImageSettings = images; refreshImagePolicies() }
+    }
+    private func localImageAllowed(_ request: ImagePreviewRequest) -> Bool {
+        settings.externalLocalImages || temporaryImageAccess[request.documentID]?.local.contains(request.source) == true
+    }
+    private func readPreviewImage(_ request: ImagePreviewRequest, cachedOnly: Bool = false) async throws -> LocalImage {
+        let id = request.documentID
+        guard documents[id]?.isMarkdown == true, imageRevisions[id] == request.revision else { throw CancellationError() }
+        let image: LocalImage
+        switch PreviewImageReference(request.source) {
+        case .local:
+            image = try await images.readPreview(documentID: id, source: request.source, workspace: activeImageRoot,
+                                                  allowExternal: localImageAllowed(request))
+        case .remote(let url):
+            guard settings.remoteImages || temporaryImageAccess[id]?.remote.contains(request.source) == true else { throw PreviewImageFailure.remotePolicy }
+            image = try await ordinaryRemoteImages.read(url, documentID: id, revision: request.revision, cachedOnly: cachedOnly)
+        case nil: throw PreviewImageFailure.unsupported
+        }
+        try Task.checkCancellation()
+        guard imageRevisions[id] == request.revision else { throw CancellationError() }
+        return image
+    }
+    private func previewOptions(for metadata: FileDocumentMetadata) -> [String: Any] {
+        let temporary = temporaryImageAccess[metadata.id] ?? TemporaryImageAccess()
+        let directory = metadata.url?.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let within = metadata.url.flatMap { activeImageRoot?.relativeDirectory(containing: $0) }
+        return ["revision": imageRevisions[metadata.id]!, "directory": directory as Any? ?? NSNull(),
+                "workspaceDirectory": within as Any? ?? NSNull(), "local": settings.externalLocalImages, "remote": settings.remoteImages,
+                "localOnce": Array(temporary.local), "remoteOnce": Array(temporary.remote)]
+    }
+    private func refreshImagePolicies(_ id: String? = nil) {
+        let affected = id.map { documents[$0].map { [$0] } ?? [] } ?? Array(documents.values)
+        var policies: [String: [String: Any]] = [:]
+        for metadata in affected where metadata.isMarkdown {
+            guard let old = imageRevisions[metadata.id] else { continue }
+            imageRevisions[metadata.id] = UUID().uuidString
+            Task { await ordinaryRemoteImages.discard(revision: old) }
+            policies[metadata.id] = previewOptions(for: metadata)
+        }
+        if !policies.isEmpty { emit(["kind": "imagePolicies", "policies": policies]) }
     }
     private func refreshUpdateChecks() {
         if !settings.automaticUpdateChecks, pendingUpdateStatus?.1 == false { pendingUpdateStatus = nil }
@@ -434,7 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case .available(let found):
             release = found
             title = settings.text("Markfine 有新版本", "Markfine update available")
-            details = settings.text("版本 \(found.version.number) 已在 GitHub 发布。", "Version \(found.version.number) is available on GitHub.")
+            details = settings.text("版本 \(found.version.number) 可用。", "Version \(found.version.number) is available.")
         case .current:
             release = nil
             title = settings.text("没有可用的新版本", "No update available")
@@ -445,20 +504,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             details = settings.text("请稍后重试。", "Try again later.")
         }
         if manual, let parent = NSApp.keyWindow, parent.attachedSheet == nil, parent.sheetParent == nil, NSApp.modalWindow == nil {
-            let alert = NSAlert()
-            alert.messageText = title; alert.informativeText = details
-            if release != nil { alert.addButton(withTitle: settings.text("查看版本", "View Release")) }
-            alert.addButton(withTitle: settings.text("关闭", "Close"))
+            let alert: NSAlert
+            if let release {
+                let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+                alert = UpdateNotesAlert.make(release: release, installed: installed, english: settings.english)
+            } else {
+                alert = NSAlert()
+                alert.messageText = title
+                alert.informativeText = details
+                alert.addButton(withTitle: settings.text("关闭", "Close"))
+            }
             alert.beginSheetModal(for: parent) { [weak self] response in
-                if response == .alertFirstButtonReturn, let release { self?.openRelease(release) }
+                if response == .alertSecondButtonReturn, let release { self?.openRelease(release) }
             }
         } else if ready, !webFailed {
-            notice(release == nil ? title : details + settings.text(" 可从 Markfine 菜单查看新版。", " Choose View New Release from the Markfine menu."))
+            notice(release == nil ? title : details + settings.text(" 可从 Markfine 菜单查看更新说明。", " Choose View Release Notes from the Markfine menu."))
         }
     }
 
     @objc private func viewAvailableRelease(_ sender: NSMenuItem) {
-        if let availableRelease { openRelease(availableRelease) }
+        showUpdateNotes()
+    }
+
+    private func showUpdateNotes() {
+        guard initialLoadFinished else { pendingUpdateNotes = true; return }
+        if let availableRelease {
+            queueUpdateStatus(.available(availableRelease), manual: true)
+        } else {
+            updates.checkManually()
+        }
     }
 
     private func openRelease(_ release: PublishedRelease) {
@@ -523,6 +597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let late = pendingURLs; pendingURLs.removeAll()
         for url in late { await openLocation(url) }
         _ = try await deliver(["kind": "initialReady"])
+        if pendingUpdateNotes { pendingUpdateNotes = false; showUpdateNotes() }
         showPendingUpdateStatus()
         if pendingExportLocationNotice { pendingExportLocationNotice = false; notice(settings.text("导出文件已移动或不可用。", "The exported file has moved or is unavailable.")) }
         if let url = pendingExportReveal { pendingExportReveal = nil; revealExport(url) }
@@ -531,11 +606,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func register(_ loaded: FileDocumentLoad, preview: Bool = false, openRequestID: String = "", fragment: String? = nil) async throws {
         let metadata = loaded.document
         documents[metadata.id] = metadata
-        if metadata.isMarkdown { try await images.register(metadata.id, url: metadata.url) }
+        if metadata.isMarkdown {
+            try await images.register(metadata.id, url: metadata.url)
+            if imageRevisions[metadata.id] == nil { imageRevisions[metadata.id] = UUID().uuidString }
+        }
         if let markdown = loaded.markdown {
             states[metadata.id] = (0, false, false)
             var payload: [String: Any] = ["kind": "load", "documentID": metadata.id, "title": metadata.title, "path": metadata.url?.path ?? "", "markdown": markdown, "preview": preview, "openRequestID": openRequestID,
                                         "textFile": !metadata.isMarkdown, "language": metadata.language, "encoding": metadata.encoding]
+            if metadata.isMarkdown { payload["imagePolicy"] = previewOptions(for: metadata) }
             if let fragment { payload["fragment"] = fragment }
             if let url = metadata.url, let position = positions.position(for: url) { payload["resume"] = ["mode": position.mode, "line": position.line, "fraction": position.fraction] }
             _ = try await deliver(payload)
@@ -620,10 +699,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
     private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false) async {
         guard closeRequest == nil else { return }
+        let intendedHome = homeRevision
         opening += 1; defer { opening -= 1 }
-        await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent) }
+        await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome) }
     }
-    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool) async {
+    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool, intendedHome: UUID) async {
         guard closeRequest == nil else { return }
         do {
             if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
@@ -632,9 +712,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if values.isDirectory == true && values.isPackage != true {
                 latestWorkspaceRequest = nil
                 let snapshot = try await workspace.open(url)
+                let root = await workspace.imageRoot()
+                if activeImageRoot?.identity != root?.identity || activeImageRoot?.root != root?.root {
+                    activeImageRoot = root; refreshImagePolicies()
+                }
                 let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
                 recent.note(URL(fileURLWithPath: url.path, isDirectory: true)); updateRecentMenu()
-                _ = try await deliver(["kind": "workspace", "workspace": value]); return
+                _ = try await deliver(["kind": "workspace", "workspace": value, "showFolder": intendedHome == homeRevision]); return
             }
             guard values.isRegularFile == true, values.isPackage != true else { throw WorkspaceFailure.unavailable }
             do {
@@ -735,7 +819,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             receipt["outcome"] = "success"; receipt["title"] = saved.title; receipt["path"] = saved.url?.path ?? ""; receipt["migration"] = migration
             receipt["savedAt"] = Date().timeIntervalSince1970 * 1000
             if saved.isMarkdown, let url = saved.url {
-                do { try await images.setURL(id, url: url) }
+                do {
+                    try await images.setURL(id, url: url)
+                    if metadata.url != saved.url { refreshImagePolicies(id) }
+                }
                 catch { record("imageContextFailure", error); receipt["error"] = settings.text("正文已保存，但图片预览上下文未更新：", "Document saved, but the image preview context could not be updated: ") + l(String(describing: error)) }
             }
             updateWindowTitle()
@@ -839,6 +926,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if cachedOnly { return try await remoteImages.readCached(documentID: documentID, source: source) }
             return try await remoteImages.read(documentID: documentID, source: source)
         }
+        if cachedOnly, let url = URL(string: reference), let request = ImagePreviewRequest(url),
+           request.documentID == documentID { return try await readPreviewImage(request, cachedOnly: true) }
         throw ImageStoreFailure.denied
     }
     private func beginCopy(_ command: [String: Any]) {
@@ -874,9 +963,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if let reference = command["resource"] as? String {
                 if command["kind"] as? String == "copyImageLink" {
                     let prefix = "markfine://app/image/\(id)/"
-                    guard documents[id]?.isMarkdown == true, reference.hasPrefix(prefix),
-                          let relative = String(reference.dropFirst(prefix.count)).removingPercentEncoding else { throw ImageStoreFailure.denied }
-                    let path = try await images.absolutePath(documentID: id, relativePath: relative)
+                    guard documents[id]?.isMarkdown == true else { throw ImageStoreFailure.denied }
+                    let path: String
+                    if reference.hasPrefix(prefix), let relative = String(reference.dropFirst(prefix.count)).removingPercentEncoding {
+                        path = try await images.absolutePath(documentID: id, relativePath: relative)
+                    } else if let url = URL(string: reference), let request = ImagePreviewRequest(url),
+                              request.documentID == id, imageRevisions[id] == request.revision {
+                        path = try await images.previewPath(documentID: id, source: request.source, workspace: activeImageRoot,
+                                                            allowExternal: localImageAllowed(request))
+                        guard imageRevisions[id] == request.revision else { throw ImageStoreFailure.denied }
+                    } else { throw ImageStoreFailure.denied }
                     contents = ClipboardContents(values: [.string: Data(path.utf8)])
                 } else {
                     let image = try await readImage(reference, documentID: id, cachedOnly: true)
@@ -899,7 +995,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let id = command["documentID"] as! String, request = command["requestID"] as! String, revision = command["revision"] as! Int
         var approved = false
         if !saving.contains(id), !outputController.busy, !savingDiagram, pasteTask?.documentID != id, !copying.contains(id), states[id]?.revision == revision, states[id]?.pending == false {
-            do { if unsupportedFiles[id] != nil { unsupportedFiles[id] = nil } else { try await store.closeDocument(id); rememberClosedPosition(id); await remoteImages.close(id); await images.closeDocument(id) }; documents[id] = nil; states[id] = nil; pendingPositions[id] = nil; approved = true }
+            do {
+                if unsupportedFiles[id] != nil { unsupportedFiles[id] = nil }
+                else { try await store.closeDocument(id); rememberClosedPosition(id) }
+                let revision = imageRevisions.removeValue(forKey: id)
+                temporaryImageAccess[id] = nil; documents[id] = nil; states[id] = nil; pendingPositions[id] = nil
+                if let revision { await ordinaryRemoteImages.discard(revision: revision) }
+                await remoteImages.close(id); await images.closeDocument(id)
+                approved = true
+            }
             catch { record("documentCloseFailure", error); notice(l(String(describing: error))) }
         }
         emit(["kind": "closeReceipt", "documentID": id, "requestID": request, "permitted": approved])
@@ -921,6 +1025,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             do {
                 try await store.closeDocuments(ids.filter { documents[$0] != nil })
                 for id in ids { rememberClosedPosition(id) }; pendingPositions.removeAll()
+                let revisions = Array(imageRevisions.values); imageRevisions.removeAll(); temporaryImageAccess.removeAll()
+                for revision in revisions { await ordinaryRemoteImages.discard(revision: revision) }
                 await images.finish(); documents.removeAll(); unsupportedFiles.removeAll(); states.removeAll()
             } catch { record("documentCloseAllFailure", error); permitted = false; notice(l(String(describing: error))) }
         }
@@ -976,7 +1082,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             case "new": Task { @MainActor in await createDocument() }
             case "open": Task { @MainActor in await chooseOpen() }
             case "openRecent": if let url = recentIDs[command["entryID"] as! String] { openRecent(url) }
-            case "home": latestWorkspaceRequest = nil; activeDocumentID = nil; updateWindowTitle()
+            case "home": latestWorkspaceRequest = nil; homeRevision = UUID(); activeDocumentID = nil; updateWindowTitle()
             case "removeRecent":
                 let ids = command["entryIDs"] as! [String]
                 guard ids.allSatisfy({ recentIDs[$0] != nil }) else { throw BridgeFailure.unauthorized }
@@ -1010,6 +1116,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 }
             case "readingMode": setReadingMode(command["enabled"] as! Bool)
             case "openLink": openLink(command)
+            case "openImageSettings": showPreferences(tab: "images")
+            case "loadImages":
+                let id = command["documentID"] as! String, scope = command["scope"] as! String
+                guard id == activeDocumentID, documents[id]?.isMarkdown == true, closeRequest == nil else { return }
+                var access = temporaryImageAccess[id] ?? TemporaryImageAccess()
+                for source in command["sources"] as! [String] {
+                    switch PreviewImageReference(source) {
+                    case .local where scope != "remote": if access.local.count < 2048 { access.local.insert(source) }
+                    case .remote where scope != "local": if access.remote.count < 2048 { access.remote.insert(source) }
+                    default: break
+                    }
+                }
+                temporaryImageAccess[id] = access
+                refreshImagePolicies(id)
             case "setPreference":
                 let key = command["key"] as! String
                 if settings.set(key, command["value"]!) {

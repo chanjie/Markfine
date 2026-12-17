@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, StateEffect, StateField, type Text, type 
 import { forceParsing } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
-import { renderBlock, localImageURL, remoteImageURL, type ReferenceContext } from './renderer';
+import { renderBlock, interactiveImage, imageRenderStamp, type ReferenceContext } from './renderer';
 import { referenceIndex, refreshReferences } from './reference-context';
 import { mappedCaretAtPoint } from './source-hit';
 import { editorPreferences, preferencesEffect, sourceMode, sourceModeEffect } from './editor-preferences';
@@ -168,16 +168,18 @@ interface ImageMeasurement { height: number; width: number; naturalWidth: number
 const imageObservers = new WeakMap<HTMLElement, ResizeObserver>();
 class BlockWidget extends WidgetType {
   private readonly initialEstimate: number;
+  private readonly imageStamp: string;
   constructor(readonly source: string, readonly from: number, readonly documentID: string,
               readonly context: ReferenceContext, readonly hydrate: (element: HTMLElement) => void,
               readonly imageHeights?: Map<string, ImageMeasurement>, readonly imageURL?: string | null) {
     super(); this.initialEstimate = this.imageHeights?.get(this.imageKey)?.height ?? -1;
+    this.imageStamp = source.includes('![') ? imageRenderStamp(documentID) : '';
   }
   private get imageKey(): string { return `${this.from}\0${this.context.key}\0${this.source}\0${this.imageURL ?? ''}`; }
   get estimatedHeight(): number { return this.initialEstimate; }
   eq(other: BlockWidget): boolean {
     return this.source === other.source && this.from === other.from && this.documentID === other.documentID &&
-      this.context === other.context && this.imageURL === other.imageURL && this.initialEstimate === other.initialEstimate;
+      this.context === other.context && this.imageURL === other.imageURL && this.imageStamp === other.imageStamp && this.initialEstimate === other.initialEstimate;
   }
   toDOM(view: EditorView): HTMLElement {
     const element = document.createElement('section');
@@ -188,11 +190,12 @@ class BlockWidget extends WidgetType {
     element.dataset.previewSource = this.source;
     element.dataset.previewContext = String(this.context.key);
     element.dataset.previewURL = this.imageURL ?? '';
+    element.dataset.imageStamp = this.imageStamp;
     element.dataset.line = String(view.state.doc.lineAt(this.from).number);
     element.classList.add('source-line-number');
     const node = view.state.field(referenceIndex).tree.topNode.childAfter(this.from);
     const syntax = node && node.from >= this.from && node.to <= this.from + this.source.length ? { node, from: this.from } : undefined;
-    element.innerHTML = renderBlock(this.source, this.documentID, this.context, syntax);
+    element.innerHTML = renderBlock(this.source, this.documentID, this.context, syntax, false, true);
     this.hydrate(element);
     if (this.imageHeights) {
       const remembered = this.imageHeights.get(this.imageKey), image = element.querySelector('img');
@@ -222,11 +225,11 @@ class BlockWidget extends WidgetType {
   updateDOM(element: HTMLElement, view: EditorView): boolean {
     if (this.imageHeights && element.dataset.previewSource === this.source &&
         element.dataset.previewContext === String(this.context.key) &&
-        element.dataset.previewURL === (this.imageURL ?? '') &&
+        element.dataset.previewURL === (this.imageURL ?? '') && element.dataset.imageStamp === this.imageStamp &&
         element.dataset.sourceFrom === String(this.from)) return true;
     // Editing a diagram must not discard the last valid SVG while a new render is pending.
     const current = element.querySelector<HTMLElement>('[data-diagram]'); if (!current) return false;
-    const next = document.createElement('div'); next.innerHTML = renderBlock(this.source, this.documentID, this.context);
+    const next = document.createElement('div'); next.innerHTML = renderBlock(this.source, this.documentID, this.context, undefined, false, true);
     const diagram = next.querySelector<HTMLElement>('[data-diagram]'); if (!diagram) return false;
     element.dataset.sourceFrom = String(this.from); element.dataset.sourceLength = String(this.source.length); element.dataset.line = String(view.state.doc.lineAt(this.from).number);
     current.dataset.diagram = diagram.dataset.diagram;
@@ -466,13 +469,13 @@ export function blockPreview(documentID: string, hydrate: (element: HTMLElement)
   let measureView: EditorView | undefined;
   const urls = new Map<string, string | null>();
   const previewURL = (source: string, context: ReferenceContext): string | null => {
-    const key = `${context.key}\0${source}`;
+    const key = `${context.key}\0${imageRenderStamp(documentID)}\0${source}`;
     if (urls.has(key)) return urls.get(key)!;
     const direct = imageOccurrences(source)[0]?.destination;
-    const url = direct && (localImageURL(direct, documentID) ?? remoteImageURL(direct, documentID));
+    const url = direct && interactiveImage(documentID, direct).url;
     // Parse the already-escaped renderer output as text: creating a detached
     // <img> just to read its URL can itself start a resource request.
-    const fallback = url || /<img\s[^>]*\bsrc="(markfine:\/\/app\/(?:image|remote-image)\/[^"]+)"/.exec(renderBlock(source, documentID, context))?.[1] || null;
+    const fallback = url || /<img\s[^>]*\bsrc="(markfine:\/\/app\/(?:image|image-preview|remote-image)\/[^"]+)"/.exec(renderBlock(source, documentID, context, undefined, false, true))?.[1] || null;
     // Remote-image eligibility can change with S3 preferences; only memoize
     // local URLs, which are independent of those settings.
     if (fallback?.startsWith('markfine://app/image/')) {
@@ -485,7 +488,7 @@ export function blockPreview(documentID: string, hydrate: (element: HTMLElement)
     constructor(readonly view: EditorView) { measureView = view; this.schedule(); }
     private timer = 0;
     update(update: ViewUpdate) {
-      if (update.transactions.some(transaction => transaction.effects.some(effect => effect.is(preferencesEffect)))) failedImages.clear();
+      if (update.transactions.some(transaction => transaction.effects.some(effect => effect.is(preferencesEffect)))) { failedImages.clear(); urls.clear(); }
       if (update.docChanged || update.viewportChanged || update.geometryChanged ||
           update.startState.field(referenceIndex) !== update.state.field(referenceIndex) ||
           update.transactions.some(transaction => transaction.effects.some(effect => effect.is(sourceModeEffect) || effect.is(preferencesEffect)))) this.schedule();

@@ -11,10 +11,13 @@ public final class ApplicationSettings {
         "shortcutHints": true, "focusMode": true, "lineNumbers": false, "showAllFiles": false, "showWorkspaceRecents": false, "recentLimit": 20,
         "language": "system", "timeZone": "local", "fontChinese": "PingFangSC-Regular", "fontEnglish": "PingFangSC-Regular",
         "appearance": "system", "editTheme": defaultPageTheme, "readTheme": defaultPageTheme, "outlineSide": "left", "filesSide": "left", "outlineWidth": 220.0,
+        "leftToolsPinned": false, "rightToolsPinned": false,
         "leftWidth": 220.0, "rightWidth": 220.0, "editLineSpacing": 1.3, "readLineSpacing": 1.3, "editZoom": 1.0, "readZoom": 1.0
     ]
     private static let exportKeys = ["exportLayout.pdf", "exportLayout.docx", "exportLastFormat"]
     private static let automaticUpdateKey = "releaseChecks.enabled"
+    private static let localImagesKey = "imageLoading.externalLocal"
+    private static let remoteImagesKey = "imageLoading.remote"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public var values: [String: Any] {
         var result = Self.initial
@@ -27,12 +30,21 @@ public final class ApplicationSettings {
     public var english: Bool { values["locale"] as? String == "en" }
     /// Kept outside the Web preference allowlist; only native UI can opt in to requests.
     public var automaticUpdateChecks: Bool {
-        get {
-            guard let value = defaults.object(forKey: Self.automaticUpdateKey) as? NSNumber,
-                  CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
-            return value.boolValue
-        }
+        get { nativeBoolean(Self.automaticUpdateKey) }
         set { defaults.set(newValue, forKey: Self.automaticUpdateKey) }
+    }
+    // Like update checks, these opt-ins are not writable through setPreference.
+    public var externalLocalImages: Bool {
+        get { nativeBoolean(Self.localImagesKey) }
+        set { defaults.set(newValue, forKey: Self.localImagesKey) }
+    }
+    public var remoteImages: Bool {
+        get { nativeBoolean(Self.remoteImagesKey) }
+        set { defaults.set(newValue, forKey: Self.remoteImagesKey) }
+    }
+    private func nativeBoolean(_ key: String) -> Bool {
+        guard let value = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return value.boolValue
     }
     public func lineHeight(reading: Bool, source: Bool = false) -> Double { (reading || source ? Self.bodyLineHeight : Self.editingLineHeight) * (values[reading ? "readLineSpacing" : "editLineSpacing"] as? Double ?? 1.3) }
     public var defaultExportLayout: ExportLayout {
@@ -69,18 +81,18 @@ public final class ApplicationSettings {
         return true
     }
     public var storedByteCount: Int {
-        let values = (Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey]).reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
+        let values = (Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey, Self.localImagesKey, Self.remoteImagesKey]).reduce(into: [String: Any]()) { if let value = defaults.object(forKey: $1) { $0[$1] = value } }
         return values.isEmpty ? 0 : (try? JSONSerialization.data(withJSONObject: values).count) ?? 0
     }
     /// Reset this app's preference whitelist only. Never clear recent locations, documents or the whole domain.
-    public func reset() { for key in Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey] { defaults.removeObject(forKey: key) } }
+    public func reset() { for key in Array(Self.initial.keys) + Self.exportKeys + [Self.automaticUpdateKey, Self.localImagesKey, Self.remoteImagesKey] { defaults.removeObject(forKey: key) } }
     public func text(_ chinese: String, _ english: String) -> String { self.english ? english : chinese }
     @discardableResult public func set(_ key: String, _ value: Any) -> Bool {
         guard Self.accepts(key, value) else { return false }; defaults.set(value, forKey: key); return true
     }
     public static func accepts(_ key: String, _ value: Any) -> Bool {
         switch key {
-        case "shortcutHints", "focusMode", "lineNumbers", "showAllFiles", "showWorkspaceRecents":
+        case "shortcutHints", "focusMode", "lineNumbers", "showAllFiles", "showWorkspaceRecents", "leftToolsPinned", "rightToolsPinned":
             guard let number = value as? NSNumber else { return false }; return CFGetTypeID(number) == CFBooleanGetTypeID()
         case "language": return ["system", "zh-Hans", "en"].contains(value as? String ?? "")
         case "timeZone": return ["local", "UTC"].contains(value as? String ?? "")

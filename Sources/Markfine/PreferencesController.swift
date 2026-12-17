@@ -11,6 +11,7 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     var onChange: (() -> Void)?
     var onStorageChange: (() -> Void)?
     var onUpdateChecksChange: (() -> Void)?
+    var onImageHelp: (() -> Void)?
     private let storage: S3Settings
     private var tabs: NSTabView?
     private var storageForm: ImageStoragePreferences?
@@ -20,13 +21,15 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     private var spacingFields: [String: NSTextField] = [:]
     private var recentLimitField: NSTextField?
     init(settings: ApplicationSettings, storage: S3Settings = S3Settings(vault: KeychainVault())) { self.settings = settings; self.storage = storage }
-    func show() {
+    func show(tab: String? = nil) {
         if panel == nil {
             panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 720), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             panel!.delegate = self
             panel!.isReleasedWhenClosed = false; panel!.center()
         }
-        rebuild(); panel!.makeKeyAndOrderFront(nil)
+        rebuild()
+        if let tab { tabs?.selectTabViewItem(withIdentifier: tab) }
+        panel!.makeKeyAndOrderFront(nil)
     }
     func refresh() { if panel?.isVisible == true { rebuild() } }
     func windowWillClose(_ notification: Notification) { storageForm?.clearSecrets() }
@@ -113,6 +116,29 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         recentRow.addArrangedSubview(NSTextField(labelWithString: settings.text("条（0–1000，0 不记录）", "(0–1000; 0 disables history)"))); stack.addArrangedSubview(recentRow)
         let recentNote = NSTextField(wrappingLabelWithString: settings.text("输入后按回车确认。调低上限会移除较早的超额记录，不删除文件。", "Press Return to apply. Lowering the limit removes older excess records, not files."))
         recentNote.font = .systemFont(ofSize: 11); recentNote.textColor = .secondaryLabelColor; stack.addArrangedSubview(recentNote)
+        let imageHeading = NSTextField(labelWithString: settings.text("图片加载", "Image loading"))
+        imageHeading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        images.addArrangedSubview(imageHeading)
+        let localImages = NSButton(checkboxWithTitle: settings.text("自动加载范围外的本地图片", "Automatically load local images outside the allowed folders"), target: self, action: #selector(changeImageLoading(_:)))
+        localImages.identifier = NSUserInterfaceItemIdentifier("local")
+        localImages.state = settings.externalLocalImages ? .on : .off
+        images.addArrangedSubview(localImages)
+        let localNote = NSTextField(wrappingLabelWithString: settings.text(
+            "关闭：只加载文档目录或同一已打开文件夹内的图片。开启：文档可显示它引用的其他本机图片，仍受 macOS 权限限制。",
+            "Off: Load images in the document’s folder or the same open folder. On: Documents can display other local images they reference, subject to macOS permissions."))
+        localNote.font = .systemFont(ofSize: 11); localNote.textColor = .secondaryLabelColor
+        localNote.widthAnchor.constraint(lessThanOrEqualToConstant: 530).isActive = true; images.addArrangedSubview(localNote)
+        let remoteImages = NSButton(checkboxWithTitle: settings.text("自动加载远程图片", "Automatically load remote images"), target: self, action: #selector(changeImageLoading(_:)))
+        remoteImages.identifier = NSUserInterfaceItemIdentifier("remote")
+        remoteImages.state = settings.remoteImages ? .on : .off
+        images.addArrangedSubview(remoteImages)
+        let remoteNote = NSTextField(wrappingLabelWithString: settings.text(
+            "关闭：不请求普通远程图片。开启：自动请求支持的 HTTPS 图片，服务器可能获知你的 IP 地址和访问时间。",
+            "Off: Do not request ordinary remote images. On: Automatically request supported HTTPS images; image servers may see your IP address and access time."))
+        remoteNote.font = .systemFont(ofSize: 11); remoteNote.textColor = .secondaryLabelColor
+        remoteNote.widthAnchor.constraint(lessThanOrEqualToConstant: 530).isActive = true; images.addArrangedSubview(remoteNote)
+        let imageHelp = NSButton(title: settings.text("了解图片加载策略…", "About Image Loading…"), target: self, action: #selector(showImageHelp(_:)))
+        imageHelp.bezelStyle = .rounded; images.addArrangedSubview(imageHelp)
         let form = ImageStoragePreferences(storage: storage, settings: settings); storageForm = form; form.onChange = { [weak self] in self?.onStorageChange?() }; images.addArrangedSubview(form.makeView())
         stack = general
         let updates = NSButton(checkboxWithTitle: settings.text("自动检查更新", "Check for updates automatically"), target: self, action: #selector(changeUpdateChecks(_:)))
@@ -148,6 +174,28 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     @objc private func changeCheckbox(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, settings.set(key, sender.state == .on) else { return }; onChange?()
     }
+    @objc private func changeImageLoading(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, id == "local" || id == "remote" else { return }
+        let local = id == "local"
+        func apply(_ value: Bool) {
+            if local { settings.externalLocalImages = value } else { settings.remoteImages = value }
+            sender.state = value ? .on : .off
+            onChange?()
+        }
+        if sender.state != .on { apply(false); return }
+        sender.state = .off
+        guard let panel, panel.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = local ? settings.text("自动加载范围外的本地图片？", "Automatically load other local images?")
+            : settings.text("自动加载远程图片？", "Automatically load remote images?")
+        alert.informativeText = local
+            ? settings.text("开启后，别人分享的文档也能显示它所引用的本机图片。不扫描目录，不上传图片。", "Documents shared by others can display images they reference on this Mac. No folders are scanned and no images are uploaded.")
+            : settings.text("文档中的 HTTPS 图片可能让图片服务器知道你的 IP 地址和访问时间，也可能用于追踪。", "HTTPS image links may reveal your IP address and access time to their servers and may be used for tracking.")
+        alert.addButton(withTitle: settings.text("取消", "Cancel"))
+        alert.addButton(withTitle: settings.text("开启", "Turn On")).keyEquivalent = ""
+        alert.beginSheetModal(for: panel) { response in if response == .alertSecondButtonReturn { apply(true) } }
+    }
+    @objc private func showImageHelp(_ sender: NSButton) { onImageHelp?() }
     @objc private func changeUpdateChecks(_ sender: NSButton) {
         settings.automaticUpdateChecks = sender.state == .on
         onUpdateChecksChange?()

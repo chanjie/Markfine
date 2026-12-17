@@ -11,16 +11,30 @@ public struct WorkspaceEntry: Codable, Sendable {
 }
 public struct WorkspaceSnapshot: Codable, Sendable {
     public let generation: String
+    public let viewID: String
     public let root: WorkspaceEntry
 }
 public struct WorkspaceFileSelection: Sendable {
     public let url: URL
     public let identity: FileIdentity
 }
+public struct WorkspaceImageRoot: Sendable {
+    public let root: URL
+    public let identity: FileIdentity
+
+    public func relativeDirectory(containing document: URL) -> String? {
+        let directory = document.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let prefix = root.path == "/" ? "/" : root.path + "/"
+        if directory == root.path { return "" }
+        return directory.hasPrefix(prefix) ? String(directory.dropFirst(prefix.count)) : nil
+    }
+}
 /// Only native user-chosen roots enter this registry. Web commands use opaque IDs, never filesystem paths.
 public actor WorkspaceStore {
     private var root: URL?
     private var generation = UUID().uuidString
+    private var rootIdentity: FileIdentity?
+    private var viewIDs: [String: (device: UInt64, inode: UInt64, id: String)] = [:]
     private var entries: [String: URL] = [:]
     private var identifiers: [String: String] = [:]
     private var rootFD: Int32 = -1
@@ -33,9 +47,26 @@ public actor WorkspaceStore {
         guard canonical.isFileURL, try canonical.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw WorkspaceFailure.unavailable }
         let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw WorkspaceFailure.denied }
-        if rootFD >= 0 { Darwin.close(rootFD) }; rootFD = fd
-        root = canonical; generation = UUID().uuidString; entries.removeAll(); identifiers.removeAll()
-        return WorkspaceSnapshot(generation: generation, root: item(canonical, directory: true))
+        var info = stat(), named = stat()
+        guard fstat(fd, &info) == 0, lstat(canonical.path, &named) == 0, info.st_dev == named.st_dev, info.st_ino == named.st_ino else {
+            Darwin.close(fd); throw WorkspaceFailure.stale
+        }
+        let identity = FileIdentity(info)
+        let old = viewIDs[canonical.path], sameDirectory = old?.device == identity.device && old?.inode == identity.inode
+        let viewID = sameDirectory ? old!.id : UUID().uuidString
+        if sameDirectory && root == canonical {
+            Darwin.close(fd) // Reopening the retained folder leaves its tree and opaque IDs intact.
+        } else {
+            if rootFD >= 0 { Darwin.close(rootFD) }; rootFD = fd
+            root = canonical; rootIdentity = identity; generation = UUID().uuidString
+            entries.removeAll(); identifiers.removeAll()
+        }
+        viewIDs[canonical.path] = (identity.device, identity.inode, viewID)
+        return WorkspaceSnapshot(generation: generation, viewID: viewID, root: item(canonical, directory: true))
+    }
+    public func imageRoot() -> WorkspaceImageRoot? {
+        guard let root, let rootIdentity else { return nil }
+        return WorkspaceImageRoot(root: root, identity: rootIdentity)
     }
     private func item(_ url: URL, directory: Bool, modified: Double? = nil) -> WorkspaceEntry {
         let id = identifiers[url.path] ?? UUID().uuidString
