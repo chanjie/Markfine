@@ -947,7 +947,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func performPaste(_ command: [String: Any], input: ClipboardInput, archive: Data?, local: Bool) {
         let id = command["documentID"] as! String, requestID = command["requestID"] as! String
         let run = UUID(); pasteRun = run; retryInput = input; retryCommand = command; pasteAwaitingDecision = false
-        let useS3 = !local && archive == nil && imageStorage.destination == "s3" && (input.png != nil || input.jpeg != nil || input.tiff != nil || input.fileURL != nil)
+        // S3's upload contract remains limited to static PNG/JPEG. GIFs stay
+        // local so their original animated bytes are preserved.
+        let gifInput = input.gif != nil || input.fileURL?.pathExtension.lowercased() == "gif"
+        let useS3 = !local && archive == nil && imageStorage.destination == "s3" && !gifInput &&
+            (input.png != nil || input.jpeg != nil || input.tiff != nil || input.fileURL != nil)
         pasteUsesS3 = useS3
         let task = Task { @MainActor in
             var receipt: [String: Any] = ["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure"]

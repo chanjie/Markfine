@@ -24,9 +24,15 @@ enum UpdateNotesAlert {
                 text.isAutomaticLinkDetectionEnabled = false
                 text.isAutomaticDataDetectionEnabled = false
                 text.font = .systemFont(ofSize: NSFont.systemFontSize)
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 4
+                paragraph.paragraphSpacing = 5
+                text.defaultParagraphStyle = paragraph
                 text.textContainerInset = NSSize(width: 8, height: 8)
                 text.textContainer?.widthTracksTextView = true
                 text.string = notes
+                text.textStorage?.addAttribute(.paragraphStyle, value: paragraph,
+                                               range: NSRange(location: 0, length: text.string.utf16.count))
             }
             alert.informativeText = versions + "\n\n" + (english ? "Release notes for \(latest)" : "版本 \(latest) 的更新说明")
             alert.accessoryView = scroll

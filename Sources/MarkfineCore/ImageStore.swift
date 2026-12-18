@@ -6,11 +6,12 @@ import UniformTypeIdentifiers
 public struct ClipboardInput: Sendable {
     public let png: Data?
     public let jpeg: Data?
+    public let gif: Data?
     public let tiff: Data?
     public let text: String?
     public let fileURL: URL?
-    public init(png: Data? = nil, jpeg: Data? = nil, tiff: Data? = nil, text: String? = nil, fileURL: URL? = nil) {
-        self.png = png; self.jpeg = jpeg; self.tiff = tiff; self.text = text; self.fileURL = fileURL
+    public init(png: Data? = nil, jpeg: Data? = nil, tiff: Data? = nil, text: String? = nil, fileURL: URL? = nil, gif: Data? = nil) {
+        self.png = png; self.jpeg = jpeg; self.gif = gif; self.tiff = tiff; self.text = text; self.fileURL = fileURL
     }
 }
 public struct ImagePasteResult: Sendable {
@@ -24,7 +25,7 @@ public enum ImageStoreFailure: Error, CustomStringConvertible {
     public var description: String {
         switch self {
         case .denied: return "图片路径超出当前文档权限或存在不安全路径"
-        case .unsupported: return "剪贴板没有可用的 PNG、JPEG、TIFF 图片或纯文本"
+        case .unsupported: return "剪贴板没有可用的 PNG、JPEG、GIF、TIFF 图片或纯文本"
         case .invalidImage: return "图片数据无效或过大，未改变正文"
         case .assetsUnavailable: return "资源目录被占用或不可写；正文未改变，图片暂存已保留"
         case .unavailable: return "无法读取或写入本地图片，正文与暂存均保留"
@@ -147,6 +148,7 @@ public actor ImageStore {
         switch type {
         case UTType.png.identifier: return ClipboardInput(png: data)
         case UTType.jpeg.identifier: return ClipboardInput(jpeg: data)
+        case UTType.gif.identifier: return ClipboardInput(gif: data)
         case UTType.tiff.identifier: return ClipboardInput(tiff: data)
         default:
             if let text = input.text, !text.isEmpty { return ClipboardInput(text: text) }
@@ -315,7 +317,7 @@ public actor ImageStore {
     }
 
     public static func encode(_ input: ClipboardInput) throws -> (data: Data, extensionName: String)? {
-        for (data, expected, ext) in [(input.png, UTType.png.identifier, "png"), (input.jpeg, UTType.jpeg.identifier, "jpg"), (input.tiff, UTType.tiff.identifier, "png")] {
+        for (data, expected, ext) in [(input.png, UTType.png.identifier, "png"), (input.jpeg, UTType.jpeg.identifier, "jpg"), (input.gif, UTType.gif.identifier, "gif"), (input.tiff, UTType.tiff.identifier, "png")] {
             guard let data, !data.isEmpty, data.count <= 64 * 1_048_576,
                   let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                   CGImageSourceGetType(source) as String? == expected,

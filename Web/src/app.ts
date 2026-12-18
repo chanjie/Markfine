@@ -137,6 +137,9 @@ export class EditorApplication {
   private findGeneration = 0;
   private pendingMatch?: { view: EditorView; position: number; run: () => void };
   private readingMatch?: { from: number; to: number };
+  private findInputComposing = false;
+  private findInputCommitKey = false;
+  private findInputJustCommitted = false;
   private searchRoom = 0;
   private readonly highlights = new SearchHighlights(() => byID(this.reading ? 'reader-content' : 'editor'));
   private readonly copyHighlight = new CopyHighlight();
@@ -344,13 +347,29 @@ export class EditorApplication {
     };
     byID('cancel-paste').onclick = () => this.cancelPaste();
     byID('retry-paste').onclick=()=>this.resolvePaste('retry');byID('local-paste').onclick=()=>this.resolvePaste('local');
+    for (const id of ['query', 'replacement']) {
+      const input = byID<HTMLInputElement>(id);
+      input.addEventListener('compositionstart', () => { this.findInputComposing = true; this.findInputCommitKey = false; this.findInputJustCommitted = false; });
+      input.addEventListener('compositionend', () => {
+        this.findInputComposing = false;
+        this.findInputJustCommitted = !this.findInputCommitKey;
+        this.findInputCommitKey = false;
+      });
+    }
     byID<HTMLInputElement>('query').oninput = () => this.find(false, true);
     byID('find-next').onclick = () => this.find(false); byID('find-previous').onclick = () => this.find(true);
     byID('replace-one').onclick = () => this.replace(false); byID('replace-all').onclick = () => this.replace(true);
     byID('find-mode').onclick = () => this.setFindMode(byID('replace-row').hidden === true);
     byID('close-find').onclick = () => this.hideFind();
     byID('find-panel').addEventListener('keydown', event => {
-      if (event.isComposing) return;
+      const compositionKey = event.isComposing || this.findInputComposing || event.keyCode === 229 ||
+        event.key === 'Enter' && this.findInputJustCommitted;
+      if (compositionKey) {
+        if (event.key === 'Enter' && (event.isComposing || this.findInputComposing || event.keyCode === 229)) this.findInputCommitKey = true;
+        if (event.key === 'Enter' && this.findInputJustCommitted) this.findInputJustCommitted = false;
+        return;
+      }
+      if (this.findInputJustCommitted) this.findInputJustCommitted = false;
       if (event.key === 'Escape') { event.preventDefault(); this.hideFind(); }
       else if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
         event.preventDefault(); if (event.target.id === 'replacement') this.replace(false); else this.find(event.shiftKey);
@@ -930,7 +949,26 @@ export class EditorApplication {
       changes = [{ from: selection.from, to: selection.to, insert: replacement }];
     }
     if (!changes.length) return false;
-    this.edit(item.id, { changes, userEvent: 'input.replace', annotations: isolateHistory.of('full') });
+    if (all) {
+      this.edit(item.id, { changes, userEvent: 'input.replace', annotations: isolateHistory.of('full') });
+      this.updateFindCount(); return true;
+    }
+    const replaced = changes[0], nextStart = replaced.from + replacement.length;
+    this.edit(item.id, { changes, selection: EditorSelection.cursor(nextStart), userEvent: 'input.replace', annotations: isolateHistory.of('full') });
+    const next = findMatch(item.state.doc.toString(), query, nextStart);
+    if (next) {
+      const generation = ++this.findGeneration;
+      this.edit(item.id, { selection: EditorSelection.single(next.from, next.to) });
+      this.highlights.set(query);
+      this.highlights.locate(() => {
+        if (this.active !== item || item.state.selection.main.from !== next.from || item.state.selection.main.to !== next.to) return;
+        const block = this.matchBlock(next.from);
+        return block ? this.matchRange(block, next.from, next.to) : undefined;
+      });
+      this.centerMatch(next.from, () => {
+        if (generation === this.findGeneration && !byID('find-panel').hidden) this.highlights.flash();
+      }, false, next.to, true);
+    }
     this.updateFindCount(); return true;
   }
   private updateFindCount(): void {
@@ -961,15 +999,21 @@ export class EditorApplication {
     }
     try { const at = this.view.domAtPos(position); return (at.node.nodeType === Node.ELEMENT_NODE ? at.node as Element : at.node.parentElement)?.closest<HTMLElement>('.cm-line,.live-table,.markdown-block') ?? undefined; } catch { return; }
   }
-  private centerMatch(position: number, complete: () => void, immediate = false, matchEnd?: number): void {
+  private centerMatch(position: number, complete: () => void, immediate = false, matchEnd?: number, avoidEdgeCenter = false): void {
     if (this.reading) {
       const block = this.matchBlock(position), reader = byID('reader'); if (!block) return;
       const target = () => { const rect = this.matchRange(block, position, matchEnd)?.getBoundingClientRect() ?? block.getBoundingClientRect(); return reader.scrollTop + (rect.top+rect.bottom)/2 - reader.getBoundingClientRect().top - reader.clientHeight/2; };
       this.ensureSearchRoom(target()); animateScroll(reader, target(), undefined, immediate ? 0 : undefined, complete);
     } else if (this.view) {
-      const view = this.view, scroller = view.scrollDOM, id = this.activeID, generation = this.findGeneration, selection = view.state.selection;
-      const current = () => this.activeID === id && !this.reading && generation === this.findGeneration && view.state.selection.main.head === selection.main.head;
-      const target = () => { if (!current() || position > view.state.doc.length) return scroller.scrollTop; const row = this.matchBlock(position), caret = row?.tagName === 'TR' ? row.getBoundingClientRect() : view.coordsAtPos(position), block = view.lineBlockAt(position); return caret ? scroller.scrollTop + (caret.top + caret.bottom) / 2 - scroller.getBoundingClientRect().top - scroller.clientHeight / 2 : view.documentTop + block.top + block.height / 2 - scroller.getBoundingClientRect().top + scroller.scrollTop - scroller.clientHeight / 2; };
+       const view = this.view, scroller = view.scrollDOM, id = this.activeID, generation = this.findGeneration, selection = view.state.selection;
+       const current = () => this.activeID === id && !this.reading && generation === this.findGeneration && view.state.selection.main.head === selection.main.head;
+       const line = view.state.doc.lineAt(position).number;
+       if (avoidEdgeCenter && (line === 1 || line === view.state.doc.lines)) {
+         view.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'nearest' }) });
+         view.requestMeasure({ read: () => view.coordsAtPos(position), write: () => { if (current()) complete(); } });
+         return;
+       }
+       const target = () => { if (!current() || position > view.state.doc.length) return scroller.scrollTop; const row = this.matchBlock(position), caret = row?.tagName === 'TR' ? row.getBoundingClientRect() : view.coordsAtPos(position), block = view.lineBlockAt(position); return caret ? scroller.scrollTop + (caret.top + caret.bottom) / 2 - scroller.getBoundingClientRect().top - scroller.clientHeight / 2 : view.documentTop + block.top + block.height / 2 - scroller.getBoundingClientRect().top + scroller.scrollTop - scroller.clientHeight / 2; };
       this.pendingMatch = { view, position, run: () => {
         if (!current()) return;
         this.ensureSearchRoom(target()); animateScroll(scroller, target(), undefined, immediate ? 0 : undefined, () => {
@@ -995,8 +1039,19 @@ export class EditorApplication {
     if (!this.reading && end !== undefined && this.view) {
       const cells = block.tagName === 'TR' ? tableTextViews(this.view, position, end) : [];
       const target = cells.length === 1 ? cells[0] : { view: this.view, from: position, to: end };
+      const directSourceRange = block.tagName !== 'TR' || cells.length === 1;
       try {
         const first = target.view.domAtPos(target.from), last = target.view.domAtPos(target.to);
+        // A code block may span several visual `.cm-line` elements. The
+        // current-match highlight must be allowed to cross those lines; the
+        // previous block containment check rejected the range and fell back
+        // to a single-line ordinal lookup.
+        if (directSourceRange && target.view.contentDOM.contains(first.node) && target.view.contentDOM.contains(last.node)) {
+          const range = document.createRange();
+          range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset);
+          const matched = range.toString().match(literalPattern(query));
+          if (matched?.length === 1 && matched[0] === range.toString()) return range;
+        }
         if (block.contains(first.node) && block.contains(last.node)) {
           const range = document.createRange();
           range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset);

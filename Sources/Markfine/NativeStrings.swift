@@ -19,6 +19,6 @@ let nativeEnglish: [String: String] = [
     "无效文件位置": "Invalid file location", "只能打开或保存普通文件": "Only regular files can be opened or saved", "无法无损识别文档的 Unicode 编码，原始字节未改变": "The document's Unicode encoding cannot be identified losslessly. The original bytes are unchanged",
     "原文件已被外部更改、删除或移走；已停止保存并保留编辑": "The original file was changed, deleted or moved externally. Saving stopped; your edits are retained",
     "保存可能已提交但结果未确认；保留编辑，不自动重试或关闭": "Saving may have committed, but is unconfirmed. Keep your edits; do not retry or close automatically",
-    "图片路径超出当前文档权限或存在不安全路径": "The image path is unsafe or outside document permissions", "剪贴板没有可用的 PNG、JPEG、TIFF 图片或纯文本": "The clipboard contains no supported PNG, JPEG, TIFF or plain text",
+    "图片路径超出当前文档权限或存在不安全路径": "The image path is unsafe or outside document permissions", "剪贴板没有可用的 PNG、JPEG、GIF、TIFF 图片或纯文本": "The clipboard contains no supported PNG, JPEG, GIF, TIFF or plain text",
     "图片数据无效或过大，未改变正文": "The image is invalid or too large. The document is unchanged", "资源目录被占用或不可写；正文未改变，图片暂存已保留": "The asset directory is unavailable or not writable. The document and staged image are retained", "无法读取或写入本地图片，正文与暂存均保留": "Cannot read or write the local image. The document and staged images are retained"
 ]

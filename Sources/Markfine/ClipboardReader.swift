@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MarkfineCore
+import UniformTypeIdentifiers
 
 /// Snapshot only the representations needed for a user-initiated paste.
 @MainActor
@@ -24,6 +25,7 @@ enum ClipboardReader {
         return (ClipboardInput(png: pasteboard.data(forType: .png),
                                jpeg: pasteboard.data(forType: NSPasteboard.PasteboardType("public.jpeg")),
                                tiff: pasteboard.data(forType: .tiff),
-                               text: pasteboard.string(forType: .string)), nil)
+                               text: pasteboard.string(forType: .string),
+                               gif: pasteboard.data(forType: NSPasteboard.PasteboardType(UTType.gif.identifier))), nil)
     }
 }
