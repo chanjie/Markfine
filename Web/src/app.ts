@@ -214,8 +214,7 @@ export class EditorApplication {
     });
     workspace.addEventListener('pointerleave', () => { lastEdge = undefined; });
     byID('toggle-reading').onclick = () => this.command('toggleReading');
-    byID('show-visual').onclick = () => this.setSourceEditing(false);
-    byID('toggle-source').onclick = () => this.setSourceEditing(true);
+    byID('toggle-source').onclick = () => this.setSourceEditing(!this.sourceEditing);
     byID('toggle-focus').onclick = () => this.command('toggleFocus');
     byID('locate-file').onmousedown = event => { if (event.button === 0) event.preventDefault(); };
     byID('locate-file').onclick = () => this.command('locateWorkspaceFile');
@@ -1352,10 +1351,11 @@ export class EditorApplication {
     byID('mode-name').textContent = this.reading ? t('阅读模式', 'Reading mode') : t('编辑模式', 'Editing mode');
     const editingMarkdown = available && !item?.textFile && !this.reading;
     byID('edit-tools').hidden = !editingMarkdown;
-    for (const id of ['show-visual', 'toggle-source', 'toggle-focus'])
+    for (const id of ['toggle-source', 'toggle-focus'])
       byID<HTMLButtonElement>(id).disabled = !editingMarkdown;
-    byID('show-visual').setAttribute('aria-pressed', String(!this.sourceEditing));
     byID('toggle-source').setAttribute('aria-pressed', String(this.sourceEditing));
+    byID('source-mode-name').textContent = this.sourceEditing ? t('源代码', 'Source') : t('所见即所得', 'Live editing');
+    byID('toggle-source').title = this.sourceEditing ? t('切换到所见即所得 · ⌘/', 'Switch to live editing · ⌘/') : t('切换到源代码 · ⌘/', 'Switch to source · ⌘/');
     byID('toggle-focus').setAttribute('aria-checked', String(this.preferences.focusMode));
   }
   receive(message: Record<string, unknown>): boolean {

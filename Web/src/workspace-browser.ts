@@ -110,18 +110,33 @@ export class WorkspaceBrowser {
     this.revealPanel();
     this.render();
     const version = this.revealVersion, tree = document.getElementById('file-tree')!;
+    tree.classList.add('file-tree-locating');
     const scroll = () => {
       if (version !== this.revealVersion) return;
       const row = this.rows.get(route.entryID)?.firstElementChild;
       if (!row || !tree.clientHeight) return;
       const bounds = tree.getBoundingClientRect(), target = row.getBoundingClientRect();
-      if (target.top < bounds.top) tree.scrollTop += target.top - bounds.top;
-      else if (target.bottom > bounds.bottom) tree.scrollTop += target.bottom - bounds.bottom;
+      const rows = [...this.rows.values()];
+      const first = rows[0] === row, last = rows.at(-1) === row;
+      const max = Math.max(0, tree.scrollHeight - tree.clientHeight);
+      const current = tree.scrollTop;
+      const targetTop = current + target.top - bounds.top;
+      const targetBottom = targetTop + target.height;
+      const desired = first || last
+        ? Math.max(0, Math.min(max, targetTop < current ? targetTop : targetBottom > current + tree.clientHeight ? targetBottom - tree.clientHeight : current))
+        : Math.max(0, Math.min(max, targetTop + target.height / 2 - tree.clientHeight / 2));
+      if (Math.abs(desired - current) > 1) tree.scrollTo({ top: desired, behavior: 'smooth' });
+      row.classList.add('file-tree-row-located');
+      window.setTimeout(() => row.classList.remove('file-tree-row-located'), 700);
     };
     scroll();
     // A collapsed panel has a short expansion transition. Recheck after its
     // scrollport has settled, but never move the tree for a superseded document.
-    window.setTimeout(scroll, 260);
+    window.setTimeout(() => {
+      if (version !== this.revealVersion) return;
+      scroll();
+      tree.classList.remove('file-tree-locating');
+    }, 300);
   }
   setPreferences(showAll: boolean, timeZone: 'local' | 'UTC' = this.timeZone): void {
     this.timeZone = timeZone;
