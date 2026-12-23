@@ -1,5 +1,5 @@
 import { Direction, EditorView, RectangleMarker, layer } from '@codemirror/view';
-import { StateEffect, StateField } from '@codemirror/state';
+import { findClusterBreak, StateEffect, StateField } from '@codemirror/state';
 import { sourceMode } from './editor-preferences';
 
 export const composingEffect = StateEffect.define<boolean>();
@@ -38,22 +38,39 @@ function caretRect(view: EditorView): DOMRect | undefined {
   const image = imageBoundaryRect(view, head);
   if (image) return image;
   const caret = view.coordsAtPos(head, side);
-  if (!caret || caret.bottom <= caret.top) return;
   const { node } = view.domAtPos(head, side);
   const element = node instanceof Element ? node : node.parentElement;
   const line = element?.closest('.cm-line');
-  if (!line || !view.contentDOM.contains(line) || line.classList.contains('image-source-collapsed')) return;
-  const rowHeight = parseFloat(getComputedStyle(element ?? line).lineHeight) * view.scaleY;
-  if (!(rowHeight > 0 && caret.bottom - caret.top > rowHeight + 1))
+  if (line?.classList.contains('image-source-collapsed')) return;
+  const belongs = !!line && view.contentDOM.contains(line) && line.closest('.cm-content') === view.contentDOM;
+  const height = parseFloat(getComputedStyle(belongs ? line! : view.contentDOM).lineHeight) * view.scaleY || view.defaultLineHeight;
+  const content = view.contentDOM.getBoundingClientRect();
+  const usable = (rect: { left: number; right: number; top: number; bottom: number } | null) => !!rect &&
+    [rect.left, rect.right, rect.top, rect.bottom].every(Number.isFinite) &&
+    rect.bottom > rect.top && rect.left >= content.left - 2 && rect.right <= content.right + 2 &&
+    rect.bottom >= content.top && rect.top <= content.bottom;
+  if (belongs && caret && usable(caret) && caret.bottom - caret.top <= height + 2)
     return new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
 
-  // WebKit sometimes reports the height of the whole wrapped logical line.
-  // Use the neighboring glyph on the selected side to locate the visual row.
+  // Resolve a neighboring visible grapheme in this view. In a table cell,
+  // domAtPos can name a decoration boundary and coordsAtPos can report no
+  // height (or the height of the entire wrapped line).
   const logicalLine = view.state.doc.lineAt(head);
-  const neighbor = side < 0 || head === logicalLine.to ? head - 1 : head;
-  const glyph = neighbor >= logicalLine.from && neighbor < logicalLine.to ? view.coordsForChar(neighbor) : null;
-  return new DOMRect(caret.left, glyph && glyph.bottom > glyph.top ? glyph.top : caret.top, 0,
-    glyph && glyph.bottom > glyph.top ? Math.min(rowHeight, glyph.bottom - glyph.top) : rowHeight);
+  for (const direction of [side < 0 || head === logicalLine.to ? -1 : 1, side < 0 || head === logicalLine.to ? 1 : -1] as const) {
+    const offset = head - logicalLine.from;
+    const neighbor = direction < 0 ? logicalLine.from + findClusterBreak(logicalLine.text, offset, false) : head;
+    if (neighbor < logicalLine.from || neighbor >= logicalLine.to || direction < 0 && head === logicalLine.from) continue;
+    const glyph = view.coordsForChar(neighbor);
+    if (!glyph || !usable(glyph) || glyph.right <= glyph.left) continue;
+    const rtl = view.textDirectionAt(neighbor) === Direction.RTL;
+    const edge = (direction < 0) !== rtl ? glyph.right : glyph.left;
+    const sameRow = caret && usable(caret) && Math.abs(caret.top - glyph.top) <= height / 2 && caret.bottom - caret.top <= height + 2;
+    return new DOMRect(sameRow ? caret.left : edge, glyph.top, 0, Math.min(height, glyph.bottom - glyph.top));
+  }
+  // Empty cells and line ends can have no adjacent glyph. A valid public
+  // insertion rectangle is still usable; otherwise let the native caret show.
+  if (caret && usable(caret) && caret.bottom - caret.top <= height + 2) return new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+  return;
 }
 
 /** Share the paragraph-sized collapsed caret without replacing native selections or IME UI. */

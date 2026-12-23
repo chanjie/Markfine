@@ -29,6 +29,18 @@ public struct FileDocumentLoad: Sendable {
     /// nil means activate the existing editor; never reload its live content/history.
     public let markdown: String?
 }
+
+/// A stable disk candidate. The save baseline is not advanced until the
+/// editor has acknowledged this exact candidate at the expected revision.
+public struct FileDocumentReload: Sendable {
+    public let document: FileDocumentMetadata
+    public let markdown: String
+    public let baselineID: String
+    public let contentChanged: Bool
+    fileprivate let previous: DiskStamp
+    fileprivate let stamp: DiskStamp
+    fileprivate let encoding: TextFileEncoding
+}
 /// A verified ordinary file that cannot be decoded as text. Used only by the
 /// client's unsupported-file preview; it does not register an editable document.
 public struct UnsupportedTextFile: Error, Sendable {
@@ -193,6 +205,62 @@ public actor FileDocumentStore {
         let record = Record(id: UUID().uuidString, url: url, baseline: loaded.0, encoding: loaded.2)
         records[record.id] = record
         return FileDocumentLoad(document: record.metadata, markdown: loaded.1)
+    }
+
+    /// The cheap path examines identity and stat information only. A possible
+    /// change is decoded from the same bounded, stable descriptor read as open/save.
+    public func inspectExternal(_ id: String, force: Bool = false) throws -> FileDocumentReload? {
+        guard let record = records[id], let url = record.url, let baseline = record.baseline else { return nil }
+        guard !record.unconfirmed else { throw FileStoreFailure.commitUnconfirmed }
+        let directory = try PinnedDirectory(url.deletingLastPathComponent())
+        guard directory.identity == baseline.parent else { throw FileStoreFailure.externalChange }
+        var info = stat()
+        guard fstatat(directory.fd.value, url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Self.io("stat file") }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw FileStoreFailure.notRegularFile }
+        if !force && baseline.sameStat(info, parent: directory.identity) { return nil }
+        try Self.preflightRegular(url, allowMissing: false)
+        return try Self.coordinatedRead(url) { coordinated in
+            guard coordinated == url, let file = try ReadFile(directory: directory, name: url.lastPathComponent, allowMissing: false) else { throw FileStoreFailure.externalChange }
+            try directory.verifyLocation()
+            if !force && file.stamp.matchesBaseline(baseline) { return nil }
+            guard !records.values.contains(where: { $0.id != id && $0.baseline?.file == file.stamp.file }) else { throw FileStoreFailure.targetAlreadyOpen }
+            let (text, encoding) = try TextFileEncoding.decode(file.data)
+            var updated = record
+            updated.baseline = file.stamp; updated.encoding = encoding
+            return FileDocumentReload(document: updated.metadata, markdown: text, baselineID: UUID().uuidString,
+                                      contentChanged: file.stamp.digest != baseline.digest, previous: baseline, stamp: file.stamp, encoding: encoding)
+        }
+    }
+
+    public func acceptExternal(_ candidate: FileDocumentReload) throws -> FileDocumentMetadata {
+        let id = candidate.document.id
+        guard var record = records[id], !record.unconfirmed, record.url == candidate.document.url,
+              record.baseline == candidate.previous else { throw FileStoreFailure.externalChange }
+        // A later disk change must continue to fail saves against this exact
+        // snapshot, and will be inspected by the next file event.
+        record.baseline = candidate.stamp; record.encoding = candidate.encoding
+        records[id] = record
+        return record.metadata
+    }
+    /// The host has frozen the clean editor. Rename only this Markdown file,
+    /// within the verified parent, and retain its document ID and encoding.
+    public func renameDocument(_ id: String, item: FileOperationItem, name: String) throws -> FileDocumentMetadata {
+        guard var record = records[id], !record.unconfirmed, record.url?.path == item.url.path,
+              let baseline = record.baseline, baseline.file == item.identity, baseline.parent == item.parentIdentity else {
+            throw FileStoreFailure.externalChange
+        }
+        let directory = try PinnedDirectory(item.url.deletingLastPathComponent())
+        guard directory.identity == baseline.parent,
+              let original = try ReadFile(directory: directory, name: item.url.lastPathComponent, allowMissing: false),
+              original.stamp.matchesBaseline(baseline) else { throw FileStoreFailure.externalChange }
+        let renamed = try FileOperations.renameMarkdown(item, to: name)
+        record.url = renamed.url
+        // A non-cooperating writer may still change the renamed file. Keep the
+        // old content baseline if the post-rename snapshot is unavailable.
+        if let current = try? ReadFile(directory: directory, name: renamed.url.lastPathComponent, allowMissing: false, expectedIdentity: item.identity),
+           current.stamp.digest == baseline.digest { record.baseline = current.stamp }
+        records[id] = record
+        return record.metadata
     }
 
     public func save(_ request: FileSaveRequest, firstTarget: FirstSaveTarget? = nil) throws -> FileDocumentMetadata {
@@ -376,7 +444,7 @@ public actor FileDocumentStore {
     fileprivate static func io(_ operation: String) -> FileStoreFailure { .posix(operation: operation, code: errno) }
 }
 
-private final class OwnedFD {
+final class OwnedFD {
     let value: Int32
     init(_ value: Int32) { self.value = value }
     deinit { Darwin.close(value) }
@@ -427,6 +495,13 @@ fileprivate struct DiskStamp: Equatable, Sendable {
             flags == previous.flags && links == previous.links && digest == previous.digest &&
             createdSeconds == previous.createdSeconds && createdNanos == previous.createdNanos &&
             metadata.attributes == previous.metadata.attributes && metadata.acl == previous.metadata.acl
+    }
+    func sameStat(_ info: stat, parent: FileIdentity) -> Bool {
+        file == FileIdentity(info) && self.parent == parent && size == info.st_size &&
+            modifiedSeconds == info.st_mtimespec.tv_sec && modifiedNanos == info.st_mtimespec.tv_nsec &&
+            changedSeconds == info.st_ctimespec.tv_sec && changedNanos == info.st_ctimespec.tv_nsec &&
+            mode == info.st_mode && owner == info.st_uid && group == info.st_gid && flags == info.st_flags &&
+            links == info.st_nlink && createdSeconds == info.st_birthtimespec.tv_sec && createdNanos == info.st_birthtimespec.tv_nsec
     }
 }
 
@@ -484,7 +559,7 @@ fileprivate struct FileMetadata: Equatable, Sendable {
     }
 }
 
-private struct PinnedDirectory {
+struct PinnedDirectory {
     let url: URL
     let fd: OwnedFD
     let identity: FileIdentity

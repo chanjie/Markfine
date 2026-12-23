@@ -2,20 +2,23 @@ import { findClusterBreak, StateEffect, type EditorState } from '@codemirror/sta
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
-import { emptyReferences, linkTarget, type ReferenceContext } from './renderer';
+import { emptyReferences, linkTarget, automaticLinkTarget, type ReferenceContext } from './renderer';
 
 /** Resolve a modifier-click in source mode without adding presentation decorations. */
 export function sourceLinkTarget(state: EditorState, position: number, context: ReferenceContext = emptyReferences): string | null {
   if (position < 0 || position > state.doc.length) return null;
   const tree = ensureSyntaxTree(state, Math.min(state.doc.length, position + 1), 20) ?? syntaxTree(state);
   let link: { from: number; to: number } | undefined;
+  let automatic: { from: number; to: number } | undefined;
   for (let node = tree.resolveInner(position, 1); ; ) {
     if (['Image', 'InlineCode', 'FencedCode', 'CodeBlock'].includes(node.name)) return null;
     if (!link && (node.name === 'Link' || node.name === 'Autolink')) link = node;
+    if (!automatic && node.name === 'URL') automatic = node;
     if (!node.parent) break;
     node = node.parent;
   }
-  return link ? linkTarget(state.sliceDoc(link.from, link.to), context) : null;
+  return link ? linkTarget(state.sliceDoc(link.from, link.to), context) :
+    automatic ? automaticLinkTarget(state.sliceDoc(automatic.from, automatic.to)) : null;
 }
 
 type InlineRange = ReturnType<Decoration['range']>;
@@ -49,6 +52,12 @@ export function inlineDecorations(state: EditorState, tree: Tree, from: number, 
       const className = 'link-syntax' + (expanded ? ' expanded' : '');
       mark(node.from, marks[0].to, className); mark(marks[1].from, node.to, className);
       if (joins && !expanded) hiddenEnds.set(node.to, marks[1].from);
+    }
+    if (name === 'URL') {
+      for (let parent = node.parent; parent; parent = parent.parent)
+        if (['Link', 'Autolink', 'Image', 'InlineCode'].includes(parent.name)) return false;
+      const href = automaticLinkTarget(state.sliceDoc(node.from, node.to));
+      if (href) mark(node.from, node.to, 'live-link', { 'data-link-href': href });
     }
   } });
   // Zero-size syntax can still introduce Unicode break opportunities. Keep the last

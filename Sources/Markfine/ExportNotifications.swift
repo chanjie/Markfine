@@ -28,8 +28,8 @@ final class ExportNotifications: NSObject, UNUserNotificationCenterDelegate {
         do { if try await !center.requestAuthorization(options: [.alert]) { diagnostic?("notificationPermissionDenied", nil) } }
         catch { diagnostic?("notificationPermissionFailure", error) }
     }
-    func send(success: Bool, name: String, english: Bool, fileURL: URL? = nil) async {
-        await send(success: success, name: name, english: english, fileURL: fileURL, diagram: false)
+    func send(success: Bool, name: String, english: Bool, fileURL: URL? = nil, warning: String? = nil) async {
+        await send(success: success, name: name, english: english, fileURL: fileURL, diagram: false, warning: warning)
     }
     func sendSavedDiagram(fileURL: URL, english: Bool) async {
         await send(success: true, name: fileURL.lastPathComponent, english: english, fileURL: fileURL, diagram: true)
@@ -48,14 +48,15 @@ final class ExportNotifications: NSObject, UNUserNotificationCenterDelegate {
             return true
         } catch { return false }
     }
-    private func send(success: Bool, name: String, english: Bool, fileURL: URL?, diagram: Bool) async {
+    private func send(success: Bool, name: String, english: Bool, fileURL: URL?, diagram: Bool, warning: String? = nil) async {
         let center = UNUserNotificationCenter.current(); center.delegate = self
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { diagnostic?("notificationUnavailable", nil); return }
         let content = UNMutableNotificationContent()
         content.title = diagram ? (english ? "Diagram PNG saved" : "流程图 PNG 已保存")
+            : warning != nil ? (english ? "Export completed with warnings" : "导出已完成（有提示）")
             : english ? (success ? "Export complete" : "Export failed") : (success ? "导出成功" : "导出失败")
-        content.body = String(name.prefix(180)) + (success ? "" : (english ? " — Your original document is unchanged. See Markfine for details." : "——原文档未改变，请返回 Markfine 查看详情。"))
+        content.body = String(name.prefix(180)) + (warning.map { " · " + $0 } ?? (success ? "" : (english ? " — Your original document is unchanged. See Markfine for details." : "——原文档未改变，请返回 Markfine 查看详情。")))
         if success, let fileURL, fileURL.isFileURL {
             content.userInfo = ["exportURL": fileURL.absoluteString, "outputKind": diagram ? "diagram" : "document"]
         }

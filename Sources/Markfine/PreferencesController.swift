@@ -20,6 +20,10 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     private var filteredFonts: [String: [(title: String, value: String)]] = [:]
     private var spacingFields: [String: NSTextField] = [:]
     private var recentLimitField: NSTextField?
+    private var focusCheckbox: NSButton?
+    private var focusEffectPopup: NSPopUpButton?
+    private var focusStrengthSlider: NSSlider?
+    private var focusStrengthLabel: NSTextField?
     init(settings: ApplicationSettings, storage: S3Settings = S3Settings(vault: KeychainVault())) { self.settings = settings; self.storage = storage }
     func show(tab: String? = nil) {
         if panel == nil {
@@ -57,13 +61,14 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         let general = page("general", "通用", "General"), editing = page("editing", "编辑与导航", "Editing & Navigation"), appearance = page("appearance", "外观", "Appearance"), images = page("images", "图片与存储", "Images & Storage")
         var stack = general
         let values = settings.values
-        func popup(_ zh: String, _ en: String, key: String, choices: [(String, String)]) {
+        @discardableResult func popup(_ zh: String, _ en: String, key: String, choices: [(String, String)]) -> NSPopUpButton {
             let row = NSStackView(); row.orientation = .horizontal; row.spacing = 14
             let label = NSTextField(labelWithString: settings.text(zh, en)); label.widthAnchor.constraint(equalToConstant: 130).isActive = true
             let control = NSPopUpButton(); control.identifier = NSUserInterfaceItemIdentifier(key); control.target = self; control.action = #selector(changePopup(_:))
             for (title, value) in choices { control.addItem(withTitle: title); control.lastItem?.representedObject = value }
             if let selected = choices.firstIndex(where: { $0.1 == values[key] as? String }) { control.selectItem(at: selected) }
             control.widthAnchor.constraint(equalToConstant: 310).isActive = true; row.addArrangedSubview(label); row.addArrangedSubview(control); stack.addArrangedSubview(row)
+            return control
         }
         popup("界面语言", "Language", key: "language", choices: [(settings.text("跟随系统", "System"), "system"), ("简体中文", "zh-Hans"), ("English", "en")])
         popup("时间显示", "Time zone", key: "timeZone", choices: [(settings.text("本地时间（跟随系统）", "Local (system time zone)"), "local"), ("UTC", "UTC")])
@@ -106,6 +111,24 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
         for (zh, en, key) in [("开启快捷键提示", "Show shortcut hints", "shortcutHints"), ("专注编辑", "Focus editing", "focusMode"), ("显示源文档行号", "Show source line numbers", "lineNumbers"), ("最近记录显示从文件夹导航打开的文件", "Show files opened from folders in recent locations", "showWorkspaceRecents")] {
             let button = NSButton(checkboxWithTitle: settings.text(zh, en), target: self, action: #selector(changeCheckbox(_:)))
             button.identifier = NSUserInterfaceItemIdentifier(key); button.state = values[key] as? Bool == true ? .on : .off; stack.addArrangedSubview(button)
+            if key == "focusMode" {
+                focusCheckbox = button
+                focusEffectPopup = popup("专注效果", "Focus effect", key: "focusEffect", choices: [
+                    (settings.text("经典置灰", "Classic dimming"), "classic"),
+                    (settings.text("渐进柔焦", "Progressive blur"), "frosted")
+                ])
+                let row = NSStackView(); row.orientation = .horizontal; row.spacing = 14
+                let label = NSTextField(labelWithString: settings.text("柔焦强度", "Blur strength"))
+                label.widthAnchor.constraint(equalToConstant: 130).isActive = true
+                let slider = NSSlider(value: Double(values["focusStrength"] as? Int ?? 50), minValue: 0, maxValue: 100, target: self, action: #selector(changeFocusStrength(_:)))
+                slider.identifier = NSUserInterfaceItemIdentifier("focusStrength"); slider.isContinuous = true
+                slider.setAccessibilityLabel(settings.text("柔焦强度", "Blur strength"))
+                slider.widthAnchor.constraint(equalToConstant: 250).isActive = true
+                let strength = NSTextField(labelWithString: "50"); strength.widthAnchor.constraint(equalToConstant: 35).isActive = true
+                focusStrengthSlider = slider; focusStrengthLabel = strength
+                row.addArrangedSubview(label); row.addArrangedSubview(slider); row.addArrangedSubview(strength); stack.addArrangedSubview(row)
+                syncFocusControls()
+            }
         }
         let linkSuffix = NSButton(checkboxWithTitle: settings.text("尝试补全本地链接的文件后缀", "Match local links with omitted file extensions"),
                                   target: self, action: #selector(changeLinkSuffix(_:)))
@@ -174,10 +197,30 @@ final class PreferencesController: NSObject, NSComboBoxDataSource, NSComboBoxDel
     }
     @objc private func changePopup(_ sender: NSPopUpButton) {
         guard let key = sender.identifier?.rawValue, let value = sender.selectedItem?.representedObject as? String, settings.set(key, value) else { return }
+        if key == "focusEffect" { syncFocusControls() }
         onChange?(); if key == "language" { rebuild() }
     }
     @objc private func changeCheckbox(_ sender: NSButton) {
-        guard let key = sender.identifier?.rawValue, settings.set(key, sender.state == .on) else { return }; onChange?()
+        guard let key = sender.identifier?.rawValue, settings.set(key, sender.state == .on) else { return }
+        if key == "focusMode" { syncFocusControls() }
+        onChange?()
+    }
+    func syncFocusControls() {
+        let values = settings.values
+        let enabled = values["focusMode"] as? Bool == true
+        let frosted = values["focusEffect"] as? String == "frosted"
+        let strength = values["focusStrength"] as? Int ?? 50
+        focusCheckbox?.state = enabled ? .on : .off
+        focusEffectPopup?.selectItem(at: frosted ? 1 : 0)
+        focusEffectPopup?.isEnabled = enabled
+        focusStrengthSlider?.integerValue = strength
+        focusStrengthSlider?.isEnabled = enabled && frosted
+        focusStrengthLabel?.stringValue = String(strength)
+        focusStrengthLabel?.textColor = enabled && frosted ? .labelColor : .secondaryLabelColor
+    }
+    @objc private func changeFocusStrength(_ sender: NSSlider) {
+        guard settings.set("focusStrength", Int(sender.doubleValue.rounded())) else { return }
+        syncFocusControls(); onChange?()
     }
     @objc private func changeLinkSuffix(_ sender: NSButton) {
         settings.completeLocalLinkSuffix = sender.state == .on

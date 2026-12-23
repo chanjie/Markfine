@@ -33,3 +33,15 @@ export function readingMatchRange(state: EditorState, block: HTMLElement, from: 
   }
   return start >= 0 && end > start ? projectedRange(target, text, start, end) : undefined;
 }
+
+/** Project the two logical endpoints independently when a match spans blocks. */
+export function readingCrossBlockRange(state: EditorState, first: HTMLElement, last: HTMLElement, from: number, to: number): Range | undefined {
+  if (to <= from) return;
+  const head = readingMatchRange(state, first, from, from + 1);
+  const tail = readingMatchRange(state, last, to - 1, to);
+  if (!head || !tail) return;
+  const range = document.createRange();
+  try { range.setStart(head.startContainer, head.startOffset); range.setEnd(tail.endContainer, tail.endOffset); }
+  catch { return; }
+  if (!range.collapsed) return range;
+}

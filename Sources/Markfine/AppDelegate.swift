@@ -30,6 +30,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var documents: [String: FileDocumentMetadata] = [:]
     private var states: [String: (revision: Int, dirty: Bool, pending: Bool)] = [:]
     private var saving: Set<String> = []
+    private let documentWatcher = DocumentWatcher()
+    private var externalChecking: Set<String> = []
+    private var externalRescan: Set<String> = []
+    private var reloading: Set<String> = []
+    private var keptExternal: Set<String> = []
+    private var externalNotices: [String: String] = [:]
+    private var fileOperationLocks: Set<String> = []
+    private var activeFileOperation: String?
+    private var fileRequests: Set<String> = []
+    private var workspaceMutationExecuting = false
     private var opening = 0
     private var pendingURLs: [URL] = []
     private var webView: WKWebView!
@@ -43,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var pasteRun = UUID()
     private var retryInput: ClipboardInput?
     private var retryCommand: [String: Any]?
+    private var retryDropInputs: [ClipboardInput]?
+    private var pendingDrop: (id: String, documentID: String, inputs: [ClipboardInput])?
     private var pasteUsesS3 = false
     private var pasteAwaitingDecision = false
     private var copying: Set<String> = []
@@ -72,6 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var temporaryImageAccess: [String: TemporaryImageAccess] = [:]
     private var imageRevisions: [String: String] = [:]
     private var activeImageRoot: WorkspaceImageRoot?
+    private var gitRepository: GitRepository?
+    private var gitRepositoryFingerprint = ""
+    private var gitOperationTask: Task<Void, Never>?
+    private var gitStateGeneration = ""
     private var homeRevision = UUID()
     private var priorImageSettings = (local: false, remote: false)
     private var pendingExportLocationNotice = false
@@ -129,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         notifications.diagnostic = { [weak self] event, error in self?.record(event, error, level: "warning") }
         images = try ImageStore(root: base.appendingPathComponent("Staging", isDirectory: true), sessionID: sessionID)
         remoteImages = S3ImageService(settings: imageStorage, images: images)
+        documentWatcher.changed = { [weak self] ids in self?.checkExternalDocuments(ids) }
         priorImageSettings = (settings.externalLocalImages, settings.remoteImages)
         await images.cleanStaleSessions()
         let configuration = WKWebViewConfiguration()
@@ -154,10 +171,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         configuration.userContentController.addUserScript(WKUserScript(
             source: "globalThis.__markfineBootstrap = \(json);\n" + String(decoding: try resources.data("app.js"), as: UTF8.self),
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1080, height: 760), configuration: configuration)
+        let dropView = EditorDropView(frame: NSRect(x: 0, y: 0, width: 1080, height: 760), configuration: configuration)
+        dropView.registerForDraggedTypes(Array(Set(dropView.registeredDraggedTypes + ClipboardReader.imageTypes)))
+        dropView.acceptsImages = { [weak self] in self?.canDropImages() == true }
+        dropView.imageDrop = { [weak self] inputs, point in self?.prepareDrop(inputs, point: point) == true }
+        dropView.dropFailed = { [weak self] error in self?.notice(self?.l(String(describing: error)) ?? "") }
+        webView = dropView
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
+        setAvailableRelease(updates.discoveredRelease)
         configureWindow(); configureMenu(); updateBackground()
         quitShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, NSApp.isActive else { return event }
@@ -242,10 +265,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidBecomeActive(_ notification: Notification) {
         updates.refresh()
         showPendingUpdateStatus()
+        refreshDocumentWatches()
+        checkExternalDocuments(Set(documents.keys))
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         updates.stop()
+        documentWatcher.stop()
         if let quitShortcutMonitor { NSEvent.removeMonitor(quitShortcutMonitor) }
         quitShortcutMonitor = nil
         if let physicalShortcutMonitor { NSEvent.removeMonitor(physicalShortcutMonitor) }
@@ -262,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let app = menu("Markfine")
         app.addItem(withTitle: l("关于 Markfine"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
         add(settings.text("检查更新…", "Check for Updates…"), key: "", action: "checkUpdates", to: app)
-        let viewRelease = NSMenuItem(title: settings.text("查看更新说明…", "View Release Notes…"), action: #selector(viewAvailableRelease(_:)), keyEquivalent: "")
+        let viewRelease = NSMenuItem(title: updateEntryTitle, action: #selector(viewAvailableRelease(_:)), keyEquivalent: "")
         viewRelease.target = self; viewRelease.isHidden = availableRelease == nil
         app.addItem(viewRelease); viewReleaseMenuItem = viewRelease
         add("首选项…", key: ",", action: "preferences", to: app)
@@ -394,7 +420,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self else { return }
             if self.settings.automaticUpdateChecks {
                 // An explicit opt-in is the only time update checks can ask for notification permission.
-                Task { await self.notifications.prepare(); self.updates.refresh() }
+                if self.updates.claimPermissionRequest() { Task { await self.notifications.prepare(); self.updates.refresh() } }
+                else { self.updates.refresh() }
             } else { self.refreshUpdateChecks() }
         }
         preferencesController.onImageHelp = { [weak self] in
@@ -464,6 +491,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func setAvailableRelease(_ release: PublishedRelease?) {
         availableRelease = release
         viewReleaseMenuItem?.isHidden = release == nil
+        viewReleaseMenuItem?.title = updateEntryTitle
+    }
+    private var updateEntryTitle: String {
+        guard let release = availableRelease else { return settings.text("查看更新说明…", "View Release Notes…") }
+        return settings.text("新版本 \(release.version.number) · 查看更新说明…", "New version \(release.version.number) · View Release Notes…")
     }
 
     private func updateCheckFinished(_ result: UpdateChecks.Result, manual: Bool) {
@@ -471,19 +503,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .available(let release):
             setAvailableRelease(release)
             if manual {
-                _ = updates.claimReminder(release)
                 queueUpdateStatus(result, manual: true)
-            } else if updates.claimReminder(release) {
+            } else if updates.beginReminder(release) {
                 Task { [weak self] in
                     guard let self else { return }
                     let sent = await self.notifications.announce(release, english: self.settings.english) { self.settings.automaticUpdateChecks }
+                    self.updates.finishReminder(release, sent: sent)
                     if !sent, self.settings.automaticUpdateChecks, self.availableRelease?.tag == release.tag {
                         self.queueUpdateStatus(result, manual: false)
                     }
                 }
             }
         case .current:
-            setAvailableRelease(nil)
             if manual { queueUpdateStatus(result, manual: true) }
         case .failed:
             if manual { queueUpdateStatus(result, manual: true) }
@@ -603,6 +634,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if let identity = resolved.matchedIdentity, !ExternalLink.matchesFile(target, identity: identity) {
                     throw ExternalLinkFailure.directoryChanged
                 }
+            } else if isExternalWebLink(target) {
+                guard await confirmExternalLink(target), isCurrent() else { return }
+            } else {
+                throw ExternalLinkFailure.unavailable
             }
             if !NSWorkspace.shared.open(target) { throw ExternalLinkFailure.unavailable }
         } catch {
@@ -611,6 +646,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             emit(["kind": "openFailed", "openRequestID": request])
             notice(linkFailureMessage(error))
         }
+    }
+    private func confirmExternalLink(_ target: URL) async -> Bool {
+        guard isExternalWebLink(target), let window else { return false }
+        guard window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = settings.text("打开外部链接？", "Open external link?")
+        alert.informativeText = settings.text("将在默认浏览器中打开以下地址。请确认你信任该网站。\n\n", "This address will open in your default browser. Confirm that you trust the website.\n\n") + target.absoluteString
+        alert.addButton(withTitle: settings.text("取消", "Cancel"))
+        alert.addButton(withTitle: settings.text("打开链接", "Open Link")).keyEquivalent = ""
+        let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+        }
+        return response == .alertSecondButtonReturn
+    }
+    private func isExternalWebLink(_ target: URL) -> Bool {
+        guard let scheme = target.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+    private func confirmSwitchRepository(_ destination: URL) async -> Bool {
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = settings.text("是否切换到新仓库？", "Switch to the new repository?")
+        alert.informativeText = settings.text("已克隆至：\(destination.path)\n当前打开的标签会保留。", "Cloned to: \(destination.path)\nCurrently open tabs will be kept.")
+        alert.addButton(withTitle: settings.text("留在当前页面", "Stay Here"))
+        alert.addButton(withTitle: settings.text("切换", "Switch")).keyEquivalent = ""
+        let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+        }
+        return response == .alertSecondButtonReturn
     }
     private func linkFailureMessage(_ error: Error) -> String {
         switch error as? ExternalLinkFailure {
@@ -656,10 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func register(_ loaded: FileDocumentLoad, preview: Bool = false, openRequestID: String = "", fragment: String? = nil) async throws {
         let metadata = loaded.document
         documents[metadata.id] = metadata
-        if metadata.isMarkdown {
-            try await images.register(metadata.id, url: metadata.url, parentIdentity: metadata.parentIdentity)
-            if imageRevisions[metadata.id] == nil { imageRevisions[metadata.id] = UUID().uuidString }
-        }
+        if metadata.isMarkdown { try await images.register(metadata.id, url: metadata.url, parentIdentity: metadata.parentIdentity); if imageRevisions[metadata.id] == nil { imageRevisions[metadata.id] = UUID().uuidString } }
         if let markdown = loaded.markdown {
             states[metadata.id] = (0, false, false)
             var payload: [String: Any] = ["kind": "load", "documentID": metadata.id, "title": metadata.title, "path": metadata.url?.path ?? "", "markdown": markdown, "preview": preview, "openRequestID": openRequestID,
@@ -672,6 +733,178 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             var payload: [String: Any] = ["kind": "activate", "documentID": metadata.id, "pin": !preview, "openRequestID": openRequestID]
             if let fragment { payload["fragment"] = fragment }
             _ = try await deliver(payload)
+        }
+        refreshDocumentWatches()
+        if loaded.markdown == nil { checkExternalDocuments([metadata.id]) }
+    }
+    private func refreshDocumentWatches() { documentWatcher.update(Array(documents.values)) }
+
+    private func detectGit() {
+        guard let start = activeImageRoot?.root ?? activeDocumentID.flatMap({ documents[$0]?.url?.deletingLastPathComponent() }) else {
+            gitRepository = nil; gitRepositoryFingerprint = ""; emit(["kind": "gitState", "available": false]); return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let client = try GitClient.detected()
+                let raw = try await client.run(["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], in: start, timeout: 8, limit: 32 * 1024).checked()
+                let lines = raw.text.split(whereSeparator: \.isNewline).map(String.init)
+                guard lines.count >= 3 else { throw GitFailure.notRepository }
+                let root = URL(fileURLWithPath: lines[0]).standardizedFileURL
+                let gitDir = URL(fileURLWithPath: lines[1], relativeTo: root).standardizedFileURL
+                let common = URL(fileURLWithPath: lines[2], relativeTo: root).standardizedFileURL
+                let identity = GitRepositoryIdentity(worktree: start, root: root, common: common, gitDir: gitDir)
+                guard identity.fingerprint != self.gitRepositoryFingerprint else { await self.refreshGit(); return }
+                self.gitRepositoryFingerprint = identity.fingerprint
+                self.gitRepository = GitRepository(identity: identity, git: client)
+                await self.refreshGit()
+            } catch {
+                self.gitRepository = nil; self.gitRepositoryFingerprint = ""
+                self.emit(["kind": "gitState", "available": false, "error": self.fileError(error)])
+            }
+        }
+    }
+    private func refreshGit() async {
+        guard let repository = gitRepository else { emit(["kind": "gitState", "available": false]); return }
+        do {
+            let status = try await repository.status(), refs = try await repository.references(), history = try await repository.history()
+            gitStateGeneration = await repository.currentGeneration()
+            emit(["kind": "gitState", "available": true, "root": status.identity.root.path,
+                  "branch": status.head.branch ?? "", "tag": status.head.tag ?? "", "commit": status.head.commit ?? "",
+                  "detached": status.head.detached, "empty": status.empty,
+                  "changes": status.changes.map { ["path": $0.path, "status": $0.status, "staged": $0.staged, "conflict": $0.conflict] },
+                  "remotes": status.remotes.map { ["name": $0.name, "url": $0.url] },
+                  "references": refs.map { ["name": $0.name, "kind": $0.kind, "commit": $0.commit ?? "", "remote": $0.remote ?? "", "local": $0.local] },
+                  "history": history.map { ["id": $0.id, "subject": $0.subject] }, "generation": gitStateGeneration])
+        } catch { emit(["kind": "gitState", "available": false, "error": fileError(error)]) }
+    }
+    private func gitOperation(_ command: [String: Any]) {
+        guard gitOperationTask == nil else { notice(settings.text("Git 操作正在进行。", "A Git operation is already running.")); return }
+        let operation = command["operation"] as! String, remote = command["remote"] as! String
+        let reference = command["reference"] as! String, expected = command["expected"] as! String
+        let message = command["message"] as! String, paths = command["paths"] as! [String], request = command["requestID"] as! String
+        if ["pull", "switch", "commit"].contains(operation), documents.values.contains(where: { states[$0.id]?.dirty == true }) {
+            notice(settings.text("请先处理未保存的文档。Git 操作已停止。", "Finish unsaved documents before this Git operation.")); return
+        }
+        if operation == "clone" || operation == "init" {
+            gitOperationTask = Task { @MainActor [weak self] in
+                guard let self else { return }; defer { self.gitOperationTask = nil }
+                do {
+                    let parent = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                    if operation == "init" {
+                        guard let target = self.activeImageRoot?.root ?? self.activeDocumentID.flatMap({ self.documents[$0]?.url?.deletingLastPathComponent() }) else { throw GitFailure.invalidReference }
+                        let client = try GitClient.detected()
+                        _ = try await client.run(["init", "--initial-branch=main", target.path], in: parent, network: false, timeout: 30).checked()
+                        self.notice(self.settings.text("已初始化 Git 仓库。", "Git repository initialized."), autoDismiss: true)
+                    } else {
+                        let address = try GitAddress(remote)
+                        guard GitAddress.validName(reference) else { throw GitFailure.invalidAddress }
+                        let destination = parent.appendingPathComponent(reference)
+                        guard !FileManager.default.fileExists(atPath: destination.path) else { throw GitFailure.destinationExists }
+                        let client = try GitClient.detected()
+                        _ = try await client.run(["clone", address.value, destination.path], in: parent, network: true, timeout: 300).checked()
+                        let answer = await self.confirmSwitchRepository(destination)
+                        if answer { await self.openLocation(destination) }
+                        else { self.notice(self.settings.text("已克隆至：", "Cloned to: ") + destination.path, autoDismiss: true) }
+                    }
+                    self.detectGit(); self.emit(["kind": "gitOperationReceipt", "requestID": command["requestID"]!, "outcome": "success"])
+                } catch {
+                    self.emit(["kind": "gitOperationReceipt", "requestID": command["requestID"]!, "outcome": "failure", "error": self.fileError(error)])
+                }
+            }
+            return
+        }
+        guard let repository = gitRepository else { notice(settings.text("当前没有可用仓库。", "No Git repository is available.")); return }
+        let generation = gitStateGeneration
+        gitOperationTask = Task { @MainActor [weak self] in
+            guard let self else { return }; defer { self.gitOperationTask = nil }
+            do {
+                switch operation {
+                case "refresh": break
+                case "fetch": _ = try await repository.fetch(remote: remote.isEmpty ? nil : remote, all: remote == "*")
+                case "pull": try await repository.pull(remote: remote, expectedBranch: reference)
+                case "push": try await repository.push(remote: remote, branch: reference, expectedCommit: expected)
+                case "stage": try await repository.stage(paths, expectedGeneration: generation)
+                case "unstage": try await repository.unstage(paths, expectedGeneration: generation)
+                case "commit": try await repository.commit(message: message, expectedGeneration: generation)
+                case "switch": try await repository.switchReference(reference, kind: "branch", expectedCommit: expected)
+                case "abort": try await repository.abortMergeOrRebase()
+                default: throw GitFailure.invalidReference
+                }
+                emit(["kind": "gitOperationReceipt", "requestID": request, "outcome": "success"]); await refreshGit(); emit(["kind": "workspaceRefresh"])
+            } catch {
+                emit(["kind": "gitOperationReceipt", "requestID": request, "outcome": "failure", "error": fileError(error)]); await refreshGit()
+            }
+        }
+    }
+
+    private func checkExternalDocuments(_ ids: Set<String>) {
+        let ordered = ids.sorted { a, b in
+            if a == activeDocumentID { return true }
+            if b == activeDocumentID { return false }
+            return a < b
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for id in ordered { await self.checkExternal(id) }
+        }
+    }
+    private func externalNotice(_ id: String, _ text: String) {
+        guard documents[id] != nil else { return }
+        if (externalNotices[id] ?? "") == text { return }
+        externalNotices[id] = text.isEmpty ? nil : text
+        emit(["kind": "externalStatus", "documentID": id, "text": text])
+    }
+    private func checkExternal(_ id: String, manual: Bool = false, expectedRevision: Int? = nil, discard: Bool = false) async {
+        guard let metadata = documents[id], metadata.url != nil, ready, !webFailed, closeRequest == nil else { return }
+        guard externalChecking.insert(id).inserted else {
+            if manual { notice(settings.text("正在检查磁盘版本，请稍后刷新。", "Checking the disk version; refresh again shortly.")) }
+            else { externalRescan.insert(id) }
+            return
+        }
+        defer {
+            externalChecking.remove(id)
+            if externalRescan.remove(id) != nil { checkExternalDocuments([id]) }
+            refreshDocumentWatches()
+        }
+        var revision: Int? = expectedRevision ?? states[id]?.revision
+        if !manual && (saving.contains(id) || fileOperationLocks.contains(id) || reloading.contains(id)) { return }
+        do {
+            guard let candidate = try await store.inspectExternal(id, force: manual) else {
+                if !keptExternal.contains(id) { externalNotice(id, "") }
+                return
+            }
+            guard documents[id] == metadata, closeRequest == nil, let state = states[id] else { return }
+            if !manual { revision = state.revision }
+            let changed = settings.text("检测到外部变更。磁盘版本与当前文档存在差异。", "External changes detected. The on-disk version differs from this document.")
+            let busy = saving.contains(id) || copying.contains(id) || fileOperationLocks.contains(id) ||
+                reloading.contains(id) || pasteTask?.documentID == id || outputController.busy || savingDiagram || state.pending
+            guard !busy, revision == state.revision, !state.dirty || manual && discard,
+                  manual || !keptExternal.contains(id) else {
+                externalNotice(id, changed); return
+            }
+            reloading.insert(id)
+            defer { reloading.remove(id) }
+            let accepted = try await deliver(["kind": "reloadDocument", "documentID": id, "revision": state.revision,
+                "baselineID": candidate.baselineID, "path": metadata.url!.path, "markdown": candidate.markdown,
+                "encoding": candidate.document.encoding, "manual": manual, "discard": discard]) as? Bool == true
+            if accepted {
+                let refreshed = try await store.acceptExternal(candidate)
+                documents[id] = refreshed; keptExternal.remove(id); externalNotice(id, "")
+                if refreshed.isMarkdown { refreshImagePolicies(id) }
+                updateWindowTitle()
+                // Check once more after the handshake in case the file changed
+                // while the replacement was being delivered to WebKit.
+                if candidate.contentChanged { externalRescan.insert(id) }
+                emit(["kind": "workspaceRefresh"])
+            } else {
+                externalNotice(id, changed)
+            }
+        } catch {
+            guard documents[id] == metadata else { return }
+            let message = settings.text("无法读取磁盘版本，当前文档已保留：", "Unable to read the disk version. Current document retained: ") + l(String(describing: error))
+            externalNotice(id, message)
+            if manual { notice(message) }
         }
     }
     private func createDocument() async {
@@ -748,7 +981,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         emit(payload)
     }
     private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false, expectedLink: OpenLinkDestination? = nil) async {
-        guard closeRequest == nil else { return }
+        guard closeRequest == nil, !workspaceMutationExecuting else {
+            if !requestID.isEmpty { emit(["kind": "openFailed", "openRequestID": requestID]) }
+            notice(settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish.")); return
+        }
         let intendedHome = homeRevision
         opening += 1; defer { opening -= 1 }
         await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome, expectedLink: expectedLink) }
@@ -761,12 +997,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isPackageKey])
             if values.isDirectory == true && values.isPackage != true {
                 guard expectedLink == nil, workspaceEntry == nil else { throw WorkspaceFailure.stale }
+                guard !workspaceMutationExecuting else { throw WorkspaceFailure.stale }
                 latestWorkspaceRequest = nil
                 let snapshot = try await workspace.open(url)
                 let root = await workspace.imageRoot()
                 if activeImageRoot?.identity != root?.identity || activeImageRoot?.root != root?.root {
                     activeImageRoot = root; refreshImagePolicies()
                 }
+                detectGit()
                 let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
                 recent.note(URL(fileURLWithPath: url.path, isDirectory: true)); updateRecentMenu()
                 _ = try await deliver(["kind": "workspace", "workspace": value, "showFolder": intendedHome == homeRevision]); return
@@ -839,6 +1077,241 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if latestWorkspaceRequest == request { await openLocation(selection.url, preview: true, requestID: request, workspaceEntry: (command["entryID"] as! String, command["generation"] as! String, selection.identity)) }
         } catch { record("workspaceOpenFailure", error); if latestWorkspaceRequest == request { emit(["kind": "openFailed", "openRequestID": request]); notice(settings.text("文件不存在、无权限或链接越界", "File missing, inaccessible or outside the chosen folder")) } }
     }
+    private func fileError(_ error: Error) -> String {
+        if let failure = error as? FileOperationFailure {
+            switch failure {
+            case .invalidName: return settings.text("文件名称无效", "Invalid file name")
+            case .exists: return settings.text("已有同名文件或文件夹", "An item with that name already exists")
+            case .changed: return settings.text("文件或目标目录已改变", "The file or destination folder changed")
+            case .unsupported: return settings.text("不支持此文件类型、不同类型的替换或符号链接", "Unsupported file type, replacement across types, or symbolic link")
+            case .insideSource: return settings.text("不能将文件夹复制到其自身内部", "A folder cannot be copied into itself")
+            case .io(let code): return settings.text("文件操作失败（\(code)）", "File operation failed (\(code))")
+            }
+        }
+        if error is WorkspaceFailure { return settings.text("工作区或目标已变化，操作已停止。", "The workspace or target changed. The operation stopped.") }
+        if error as? FileStoreFailure == .targetAlreadyOpen { return settings.text("目标包含打开的文档，请先处理未保存修改或正在进行的任务。", "The target includes open documents. Finish unsaved edits or running tasks first.") }
+        return l(String(describing: error))
+    }
+    private func beginFileOperation(_ id: String) -> Bool {
+        guard activeFileOperation == nil, closeRequest == nil, fileRequests.insert(id).inserted else { return false }
+        activeFileOperation = id; return true
+    }
+    private func workspaceCreate(_ command: [String: Any]) async {
+        let id = command["requestID"] as! String, generation = command["generation"] as! String
+        var receipt: [String: Any] = ["kind": "workspaceCreateReceipt", "requestID": id, "generation": generation, "outcome": "failure"]
+        guard beginFileOperation(id) else {
+            receipt["error"] = settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish."); emit(receipt); return
+        }
+        defer { activeFileOperation = nil; emit(receipt) }
+        do {
+            let entry = try await workspace.createMarkdown(command["folderID"] as! String, generation: generation, name: command["name"] as! String)
+            receipt["entry"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry))
+            receipt["outcome"] = "success"
+        } catch { receipt["error"] = fileError(error) }
+    }
+    private func affectedDocuments(_ target: FileOperationItem) -> Set<String> {
+        let paths = documents.compactMap { id, value in value.url.map { (id, $0, value.identity) } } +
+            unsupportedFiles.map { ($0.key, $0.value, unsupportedIdentities[$0.key]) }
+        return Set(paths.compactMap { id, url, identity in
+            if url.path == target.url.path || !target.directory && identity == target.identity { return id }
+            guard target.directory else { return nil }
+            let prefix = target.url.path == "/" ? "/" : target.url.path + "/"
+            if url.path.hasPrefix(prefix) { return id }
+            // Also recognize path spelling and case aliases without treating
+            // distinct names on a case-sensitive volume as the same folder.
+            var parent = url.deletingLastPathComponent()
+            while parent.path != "/" {
+                if (try? FileOperationItem(parent).identity) == target.identity { return id }
+                let next = parent.deletingLastPathComponent()
+                if next == parent { break }; parent = next
+            }
+            return nil
+        })
+    }
+    private func acquireFileLocks(_ ids: Set<String>, operation: String) async throws {
+        guard closeRequest == nil, opening == 0, !outputController.busy, !savingDiagram,
+              ids.allSatisfy({ id in
+                  states[id]?.dirty == false && states[id]?.pending == false && !saving.contains(id) &&
+                  !copying.contains(id) && pasteTask?.documentID != id && !reloading.contains(id) && !fileOperationLocks.contains(id)
+              }) else { throw FileStoreFailure.targetAlreadyOpen }
+        if ids.isEmpty { return }
+        let revisions = ids.sorted().compactMap { id in states[id].map { ["documentID": id, "revision": $0.revision] as [String: Any] } }
+        fileOperationLocks.formUnion(ids)
+        do {
+            guard try await deliver(["kind": "fileOperationLock", "operationID": operation, "documents": revisions]) as? Bool == true,
+                  revisions.allSatisfy({ states[$0["documentID"] as! String]?.revision == $0["revision"] as? Int }) else { throw FileStoreFailure.targetAlreadyOpen }
+        } catch {
+            releaseFileLocks(ids, operation: operation); throw error
+        }
+    }
+    private func releaseFileLocks(_ ids: Set<String>, operation: String) {
+        fileOperationLocks.subtract(ids)
+        emit(["kind": "fileOperationUnlock", "operationID": operation])
+        checkExternalDocuments(ids)
+    }
+    private func confirmation(_ title: String, detail: String, action: String) async -> Bool {
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
+        alert.addButton(withTitle: settings.text("取消", "Cancel")); alert.addButton(withTitle: action).keyEquivalent = ""
+        let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+        }
+        return response == .alertSecondButtonReturn
+    }
+    private func verifyFileOperation(_ item: FileOperationItem, scope: WorkspaceOperation?) async throws {
+        if let scope { try await workspace.verifyOperation(scope) }
+        else { try item.verify() }
+    }
+    private func closeFilesForTrash(_ ids: Set<String>, operation: String) async throws {
+        if ids.isEmpty { return }
+        try await store.closeDocuments(ids.filter { documents[$0] != nil })
+        for id in ids {
+            rememberClosedPosition(id); pendingPositions[id] = nil
+            if let revision = imageRevisions.removeValue(forKey: id) { await ordinaryRemoteImages.discard(revision: revision) }
+            temporaryImageAccess[id] = nil; documents[id] = nil; states[id] = nil
+            unsupportedFiles[id] = nil; unsupportedIdentities[id] = nil
+            keptExternal.remove(id); externalNotices[id] = nil
+            await remoteImages.close(id); await images.closeDocument(id)
+        }
+        refreshDocumentWatches()
+        guard try await deliver(["kind": "fileTabsClosed", "operationID": operation, "documentIDs": ids.sorted()]) as? Bool == true else {
+            throw FileOperationFailure.changed
+        }
+    }
+    private func fileOperation(_ command: [String: Any], fromWorkspace: Bool) async {
+        let operation = command["requestID"] as! String, action = command["action"] as! String
+        guard beginFileOperation(operation) else { notice(settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish.")); return }
+        defer { activeFileOperation = nil; workspaceMutationExecuting = false }
+        do {
+            let scope: WorkspaceOperation?
+            let item: FileOperationItem
+            if fromWorkspace {
+                let resolved = try await workspace.operation(command["entryID"] as! String, generation: command["generation"] as! String, destination: action == "paste")
+                scope = resolved; item = resolved.target
+            } else {
+                scope = nil
+                let id = command["documentID"] as! String
+                guard let url = documents[id]?.url ?? unsupportedFiles[id], let identity = documents[id]?.identity ?? unsupportedIdentities[id] else { throw FileOperationFailure.changed }
+                item = try FileOperationItem(url, expectedIdentity: identity, expectedParent: documents[id]?.parentIdentity)
+            }
+            switch action {
+            case "reveal":
+                try await verifyFileOperation(item, scope: scope); FinderReveal.show(item.url)
+            case "copyFile", "relative", "absolute":
+                try await verifyFileOperation(item, scope: scope)
+                clipboardGeneration = UUID()
+                let board = NSPasteboard.general
+                board.clearContents()
+                let written: Bool
+                if action == "copyFile" { written = board.writeObjects([item.url as NSURL]) }
+                else {
+                    var path = item.url.path
+                    if action == "relative" {
+                        if let root = activeImageRoot?.root.path, path == root { path = "." }
+                        else if let root = activeImageRoot?.root.path, path.hasPrefix(root == "/" ? "/" : root + "/") {
+                            path = String(path.dropFirst(root == "/" ? 1 : root.count + 1))
+                        } else { path = item.url.lastPathComponent }
+                    }
+                    written = board.setString(path, forType: .string)
+                }
+                guard written else { throw FileOperationFailure.io(EIO) }
+                notice(settings.text("已复制", "Copied"), autoDismiss: true)
+            case "rename":
+                guard !item.directory, WorkspaceStore.isMarkdown(item.url) else { throw FileOperationFailure.unsupported }
+                let name = try FileOperations.markdownName(command["name"] as! String)
+                let ids = affectedDocuments(item)
+                guard ids.allSatisfy({ documents[$0]?.url?.path == item.url.path }) else { throw FileStoreFailure.targetAlreadyOpen }
+                try await acquireFileLocks(ids, operation: operation)
+                defer { releaseFileLocks(ids, operation: operation) }
+                try await verifyFileOperation(item, scope: scope)
+                guard opening == 0, affectedDocuments(item) == ids else { throw FileStoreFailure.targetAlreadyOpen }
+                workspaceMutationExecuting = true
+                let renamed: URL
+                if let id = ids.first {
+                    let metadata = try await store.renameDocument(id, item: item, name: name)
+                    guard let url = metadata.url else { throw FileOperationFailure.changed }
+                    renamed = url; documents[id] = metadata
+                    guard try await deliver(["kind": "fileRenamed", "documentID": id, "operationID": operation, "title": metadata.title, "path": url.path]) as? Bool == true else { throw FileOperationFailure.changed }
+                    refreshDocumentWatches(); updateWindowTitle()
+                    try await images.renameDocument(id, from: item.url, to: url, parentIdentity: metadata.parentIdentity)
+                    refreshImagePolicies(id)
+                } else if let scope { renamed = try await workspace.rename(scope, name: name).url }
+                else { renamed = try await Task.detached { try FileOperations.renameMarkdown(item, to: name).url }.value }
+                recent.rename(item.url, to: renamed); updateRecentMenu()
+                emit(["kind": "workspaceRefresh"]); notice(settings.text("已重命名", "Renamed"), autoDismiss: true)
+            case "trash":
+                let ids = affectedDocuments(item)
+                guard !ids.contains(where: { states[$0]?.dirty != false || states[$0]?.pending != false || saving.contains($0) || copying.contains($0) || pasteTask?.documentID == $0 }) else { throw FileStoreFailure.targetAlreadyOpen }
+                guard item.url.path != activeImageRoot?.root.path,
+                      await confirmation(settings.text("移至回收站？", "Move to Trash?"), detail: item.url.path +
+                        (ids.isEmpty ? "" : settings.text("\n相关的干净文档标签将先关闭。", "\nRelated clean document tabs will be closed first.")),
+                        action: settings.text("移至回收站", "Move to Trash")) else { return }
+                let current = affectedDocuments(item)
+                guard current == ids else { throw FileStoreFailure.targetAlreadyOpen }
+                try await acquireFileLocks(ids, operation: operation)
+                defer { releaseFileLocks(ids, operation: operation) }
+                try await verifyFileOperation(item, scope: scope)
+                guard opening == 0, affectedDocuments(item) == ids else { throw FileStoreFailure.targetAlreadyOpen }
+                workspaceMutationExecuting = true
+                try await closeFilesForTrash(ids, operation: operation)
+                if let scope { try await workspace.trash(scope) }
+                else { try await Task.detached { try FileOperations.trash(item) }.value }
+                recent.remove([item.url]); updateRecentMenu(); emit(["kind": "workspaceRefresh"])
+                notice(settings.text("已移至回收站", "Moved to Trash"), autoDismiss: true)
+            case "paste":
+                guard let scope else { throw WorkspaceFailure.denied }
+                try await pasteWorkspaceFiles(scope, operation: operation)
+            default: throw BridgeFailure.malformed
+            }
+        } catch { notice(fileError(error)); emit(["kind": "workspaceRefresh"]) }
+    }
+    private func pasteWorkspaceFiles(_ scope: WorkspaceOperation, operation: String) async throws {
+        let board = NSPasteboard.general, change = board.changeCount
+        let items = board.pasteboardItems ?? []
+        let urls = items.compactMap { item -> URL? in
+            guard let address = item.string(forType: .fileURL), let url = URL(string: address), url.isFileURL else { return nil }
+            return url
+        }
+        guard change == board.changeCount, !urls.isEmpty, urls.count == items.count, urls.count <= 1024 else {
+            notice(settings.text("剪贴板没有可用的文件或文件夹引用。", "The clipboard has no usable file or folder references.")); return
+        }
+        let batch = WorkspaceFilePaste(store: workspace, scope: scope, conflict: { source, target in
+            guard let window = self.window, window.attachedSheet == nil else { return .cancel }
+            let alert = NSAlert()
+            alert.messageText = self.settings.text("已有同名项目：\(target.url.lastPathComponent)", "An item named \(target.url.lastPathComponent) already exists")
+            alert.informativeText = target.url.path + self.settings.text("\n保留两者会自动编号；替换同名文件夹时合并内容。", "\nKeep Both adds a number. Replacing a folder merges its contents.")
+            alert.addButton(withTitle: self.settings.text("取消", "Cancel"))
+            alert.addButton(withTitle: self.settings.text("保留两者", "Keep Both")).keyEquivalent = ""
+            let replace = alert.addButton(withTitle: self.settings.text("替换", "Replace")); replace.keyEquivalent = ""; replace.isEnabled = source.directory == target.directory
+            let answer: NSApplication.ModalResponse = await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
+            return answer == .alertSecondButtonReturn ? .keepBoth : answer == .alertThirdButtonReturn && replace.isEnabled ? .replace : .cancel
+        }, remaining: { decision in
+            guard let window = self.window, window.attachedSheet == nil else { return .cancel }
+            let alert = NSAlert()
+            alert.messageText = self.settings.text("将同一冲突策略用于本批次后续冲突？", "Apply the same choice to later conflicts in this batch?")
+            alert.informativeText = decision == .keepBoth ? self.settings.text("后续同名项目将保留两者。", "Later conflicts will keep both items.")
+                : self.settings.text("后续同名项目将替换，文件夹仍按内容合并。", "Later conflicts will replace items; folders will still merge.")
+            alert.addButton(withTitle: self.settings.text("继续使用", "Use Same Choice"))
+            alert.addButton(withTitle: self.settings.text("逐项处理", "Decide Individually"))
+            alert.addButton(withTitle: self.settings.text("取消本次粘贴", "Cancel Paste"))
+            let answer: NSApplication.ModalResponse = await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
+            return answer == .alertFirstButtonReturn ? .same : answer == .alertSecondButtonReturn ? .individually : .cancel
+        }, replace: { source, directory, name, target in
+            let ids = self.affectedDocuments(target)
+            try await self.acquireFileLocks(ids, operation: operation)
+            defer { self.releaseFileLocks(ids, operation: operation) }
+            guard self.opening == 0, self.affectedDocuments(target) == ids else { throw FileStoreFailure.targetAlreadyOpen }
+            self.workspaceMutationExecuting = true
+            defer { self.workspaceMutationExecuting = false }
+            _ = try await self.workspace.pasteFile(source, directory: directory, scope: scope, name: name, replacing: target)
+        }, describe: { self.fileError($0) })
+        let report = await batch.run(urls)
+        emit(["kind": "workspaceRefresh"])
+        checkExternalDocuments(Set(documents.keys))
+        let summary = settings.text("粘贴完成 \(report.completed.count) 项，跳过 \(report.skipped.count) 项，失败 \(report.failures.count) 项。",
+                                    "Paste: \(report.completed.count) completed, \(report.skipped.count) skipped, \(report.failures.count) failed.")
+        notice(summary + (report.failures.isEmpty ? "" : "\n" + report.failures.prefix(8).joined(separator: "\n")), autoDismiss: report.failures.isEmpty && !report.stopped)
+    }
     private func chooseOpen() async {
         guard let window, closeRequest == nil else { return }
         opening += 1; defer { opening -= 1 }
@@ -864,7 +1337,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func save(_ command: [String: Any]) async {
         let id = command["documentID"] as! String, requestID = command["requestID"] as! String, revision = command["revision"] as! Int
         var receipt: [String: Any] = ["kind": "saveReceipt", "documentID": id, "requestID": requestID, "revision": revision, "outcome": "failure"]
-        guard let metadata = documents[id], !saving.contains(id), pasteTask?.documentID != id, !copying.contains(id) else {
+        guard let metadata = documents[id], !saving.contains(id), pasteTask?.documentID != id, !copying.contains(id),
+              !reloading.contains(id), !fileOperationLocks.contains(id) else {
             receipt["error"] = settings.text("该文档有未完成的文件/图片操作", "This document has an unfinished file or image operation"); emit(receipt); return
         }
         saving.insert(id); defer { saving.remove(id) }
@@ -894,6 +1368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let request = FileSaveRequest(documentID: id, requestID: requestID, revision: revision, snapshot: normalized)
             let saved = try await store.save(request, firstTarget: firstTarget)
             documents[id] = saved
+            refreshDocumentWatches()
+            keptExternal.remove(id); externalNotice(id, "")
             receipt["outcome"] = "success"; receipt["title"] = saved.title; receipt["path"] = saved.url?.path ?? ""; receipt["migration"] = migration
             receipt["savedAt"] = Date().timeIntervalSince1970 * 1000
             if saved.isMarkdown, let url = saved.url {
@@ -911,18 +1387,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                                  "The save destination or document folder has changed or is unavailable. Text and staged images were retained.")
             } else { receipt["error"] = l(String(describing: error)) }
             if let failure = error as? FileStoreFailure {
-                if failure == .externalChange || failure == .targetAlreadyOpen { receipt["outcome"] = "conflict" }
+                if failure == .externalChange || failure == .targetAlreadyOpen {
+                    receipt["outcome"] = "conflict"
+                    externalNotice(id, settings.text("检测到外部变更。磁盘版本与当前文档存在差异。", "External changes detected. The on-disk version differs from this document."))
+                }
                 if failure == .commitUnconfirmed { receipt["outcome"] = "unconfirmed" }
             }
         }
         // Clear native slot before delivering a receipt that can enqueue the next real snapshot.
         saving.remove(id)
         emit(receipt)
+        checkExternalDocuments([id])
     }
 
     private func startPaste(_ command: [String: Any]) {
         let id = command["documentID"] as! String, requestID = command["requestID"] as! String
-        guard pasteTask == nil, !saving.contains(id), closeRequest == nil, !copying.contains(id) else {
+        guard pasteTask == nil, !saving.contains(id), closeRequest == nil, !copying.contains(id),
+              !reloading.contains(id), !fileOperationLocks.contains(id) else {
             emit(["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure", "error": settings.text("请先等待当前保存或图片任务完成", "Wait for the current save or image operation to finish")]); return
         }
         let pasteboard = NSPasteboard.general // Read only in response to a user-initiated paste.
@@ -944,9 +1425,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             emit(["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure", "error": l(String(describing: error))])
         }
     }
+    private func canDropImages() -> Bool {
+        guard ready, !webFailed, let id = activeDocumentID, documents[id]?.isMarkdown == true, !readingEnabled,
+              closeRequest == nil, pasteTask == nil, pendingDrop == nil, !saving.contains(id), !copying.contains(id),
+              !reloading.contains(id), !fileOperationLocks.contains(id) else { return false }
+        return true
+    }
+    private func prepareDrop(_ inputs: [ClipboardInput], point: CGPoint) -> Bool {
+        guard canDropImages(), let id = activeDocumentID else { return false }
+        let ticket = UUID().uuidString
+        pendingDrop = (ticket, id, inputs)
+        enqueueDelivery(["kind": "prepareDrop", "documentID": id, "requestID": ticket, "x": Double(point.x), "y": Double(point.y)]) { [weak self] result in
+            guard let self, self.pendingDrop?.id == ticket else { return }
+            switch result {
+            case .success(let value) where value as? Bool == true: break // Web returns the ticket through dropImages.
+            default: self.pendingDrop = nil
+            }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            if self?.pendingDrop?.id == ticket { self?.pendingDrop = nil }
+        }
+        return true
+    }
+    private func startDrop(_ command: [String: Any]) {
+        let id = command["documentID"] as! String, requestID = command["requestID"] as! String
+        guard let drop = pendingDrop, drop.id == requestID, drop.documentID == id else {
+            emit(["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure"]); return
+        }
+        pendingDrop = nil
+        guard canDropImages(), activeDocumentID == id, states[id]?.revision == command["revision"] as? Int else {
+            emit(["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure",
+                  "error": settings.text("拖放位置或文档状态已变化，请重试。", "The drop target or document changed. Please try again.")]); return
+        }
+        performDrop(command, inputs: drop.inputs, local: false)
+    }
+    private func performDrop(_ command: [String: Any], inputs: [ClipboardInput], local: Bool) {
+        let id = command["documentID"] as! String, requestID = command["requestID"] as! String
+        let run = UUID(); pasteRun = run; retryInput = nil; retryDropInputs = inputs; retryCommand = command; pasteAwaitingDecision = false
+        let useS3 = !local && imageStorage.destination == "s3"
+        pasteUsesS3 = useS3
+        let task = Task { @MainActor in
+            var receipt: [String: Any] = ["kind": "pasteReceipt", "documentID": id, "requestID": requestID, "outcome": "failure"]
+            do {
+                var prepared: [ClipboardInput] = [], total = 0
+                for input in inputs {
+                    let value = try await self.images.prepareClipboardInput(input)
+                    guard let data = value.gif ?? value.png ?? value.jpeg ?? value.tiff else { throw ImageStoreFailure.unsupported }
+                    total += data.count
+                    guard total <= 256 * 1_048_576 else { throw ImageStoreFailure.temporaryLimit }
+                    prepared.append(value)
+                }
+                try Task.checkCancellation()
+                guard self.pasteRun == run, self.pasteTask?.id == requestID else { return }
+                self.retryDropInputs = prepared
+                var references: [String] = []
+                for input in prepared {
+                    try Task.checkCancellation()
+                    let result = useS3 && input.gif == nil ? try await self.remoteImages.upload(input, documentID: id)
+                        : try await self.images.paste(input, documentID: id)
+                    guard let reference = result.reference else { throw ImageStoreFailure.unsupported }
+                    references.append(reference)
+                }
+                try Task.checkCancellation()
+                receipt["outcome"] = "success"; receipt["references"] = references
+            } catch is CancellationError { receipt["outcome"] = "cancelled" }
+            catch {
+                self.record("imagePasteFailure", error)
+                receipt["error"] = self.l(String(describing: error))
+                if useS3 && (error is S3Failure || error is CredentialFailure) {
+                    receipt["error"] = self.settings.text("图片上传未完成，正文未改变。可重试或改为本地存储。", "Image upload did not finish. The document is unchanged. Retry or use local storage.")
+                    receipt["canRetry"] = true
+                }
+            }
+            guard self.pasteTask?.id == requestID, self.pasteRun == run else { return }
+            if receipt["canRetry"] as? Bool == true { self.pasteAwaitingDecision = true; self.emit(receipt); return }
+            self.pasteTask = nil; self.retryDropInputs = nil; self.retryCommand = nil; self.pasteUsesS3 = false
+            self.emit(receipt); self.checkExternalDocuments([id])
+        }
+        pasteTask = (requestID, id, task)
+    }
     private func performPaste(_ command: [String: Any], input: ClipboardInput, archive: Data?, local: Bool) {
         let id = command["documentID"] as! String, requestID = command["requestID"] as! String
-        let run = UUID(); pasteRun = run; retryInput = input; retryCommand = command; pasteAwaitingDecision = false
+        let run = UUID(); pasteRun = run; retryInput = input; retryDropInputs = nil; retryCommand = command; pasteAwaitingDecision = false
         // S3's upload contract remains limited to static PNG/JPEG. GIFs stay
         // local so their original animated bytes are preserved.
         let gifInput = input.gif != nil || input.fileURL?.pathExtension.lowercased() == "gif"
@@ -991,21 +1552,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.pasteTask = nil
             self.retryInput = nil; self.retryCommand = nil; self.pasteUsesS3 = false
             self.emit(receipt)
+            self.checkExternalDocuments([id])
         }
         pasteTask = (requestID, id, task)
     }
     private func resolvePaste(_ command: [String: Any]) {
-        guard pasteAwaitingDecision, let current = pasteTask, current.id == command["requestID"] as? String, current.documentID == command["documentID"] as? String, let input = retryInput, let original = retryCommand else { return }
+        guard pasteAwaitingDecision, let current = pasteTask, current.id == command["requestID"] as? String, current.documentID == command["documentID"] as? String, let original = retryCommand else { return }
         current.task.cancel()
-        performPaste(original, input: input, archive: nil, local: command["action"] as? String == "local")
+        let local = command["action"] as? String == "local"
+        if let inputs = retryDropInputs { performDrop(original, inputs: inputs, local: local) }
+        else if let input = retryInput { performPaste(original, input: input, archive: nil, local: local) }
     }
     private func cancelPaste(id: String, documentID: String) {
         guard let current = pasteTask, current.id == id, current.documentID == documentID else { return }
-        pasteRun = UUID(); current.task.cancel(); pasteTask = nil; retryInput = nil; retryCommand = nil; pasteUsesS3 = false; pasteAwaitingDecision = false
+        pasteRun = UUID(); current.task.cancel(); pasteTask = nil; retryInput = nil; retryDropInputs = nil; retryCommand = nil; pasteUsesS3 = false; pasteAwaitingDecision = false
         emit(["kind": "pasteReceipt", "documentID": documentID, "requestID": id, "outcome": "cancelled"])
     }
 
-    private func readImage(_ reference: String, documentID: String, cachedOnly: Bool = false) async throws -> LocalImage {
+    private func readImage(_ reference: String, documentID: String, cachedOnly: Bool = false, forOutput: Bool = false) async throws -> LocalImage {
         guard documents[documentID]?.isMarkdown == true else { throw ImageStoreFailure.denied }
         let prefix = "markfine://app/image/" + documentID + "/"
         if reference.hasPrefix(prefix), let path = String(reference.dropFirst(prefix.count)).removingPercentEncoding { return try await images.read(documentID: documentID, relativePath: path) }
@@ -1013,13 +1577,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if cachedOnly { return try await remoteImages.readCached(documentID: documentID, source: source) }
             return try await remoteImages.read(documentID: documentID, source: source)
         }
-        if cachedOnly, let url = URL(string: reference), let request = ImagePreviewRequest(url),
-           request.documentID == documentID { return try await readPreviewImage(request, cachedOnly: true) }
+        if cachedOnly || forOutput, let url = URL(string: reference), let request = ImagePreviewRequest(url),
+           request.documentID == documentID { return try await readPreviewImage(request, cachedOnly: cachedOnly) }
         throw ImageStoreFailure.denied
     }
     private func beginCopy(_ command: [String: Any]) {
         let id = command["documentID"] as! String, ticket = command["requestID"] as! String
-        guard !copying.contains(id), !copiedRequests.contains(ticket), pasteTask?.documentID != id, closeRequest == nil, documents[id] != nil else {
+        guard !copying.contains(id), !copiedRequests.contains(ticket), pasteTask?.documentID != id, closeRequest == nil, documents[id] != nil,
+              !reloading.contains(id), !fileOperationLocks.contains(id) else {
             emit(["kind":"beginCopyReceipt","documentID":id,"requestID":ticket,"outcome":"failure"]); return
         }
         let generation = UUID(); clipboardGeneration = generation; copying.insert(id)
@@ -1081,12 +1646,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func closeDocument(_ command: [String: Any]) async {
         let id = command["documentID"] as! String, request = command["requestID"] as! String, revision = command["revision"] as! Int
         var approved = false
-        if !saving.contains(id), !outputController.busy, !savingDiagram, pasteTask?.documentID != id, !copying.contains(id), states[id]?.revision == revision, states[id]?.pending == false {
+        if !saving.contains(id), !reloading.contains(id), !fileOperationLocks.contains(id), !outputController.busy, !savingDiagram, pasteTask?.documentID != id, !copying.contains(id), states[id]?.revision == revision, states[id]?.pending == false {
             do {
                 if unsupportedFiles[id] != nil { unsupportedFiles[id] = nil; unsupportedIdentities[id] = nil }
                 else { try await store.closeDocument(id); rememberClosedPosition(id) }
                 let revision = imageRevisions.removeValue(forKey: id)
                 temporaryImageAccess[id] = nil; documents[id] = nil; states[id] = nil; pendingPositions[id] = nil
+                keptExternal.remove(id); externalNotices[id] = nil; refreshDocumentWatches()
                 if let revision { await ordinaryRemoteImages.discard(revision: revision) }
                 await remoteImages.close(id); await images.closeDocument(id)
                 approved = true
@@ -1097,7 +1663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         updateWindowTitle()
     }
     private func requestCloseAll(terminating: Bool) {
-        guard ready, opening == 0, saving.isEmpty, pasteTask == nil, copying.isEmpty, !outputController.busy, !savingDiagram else { notice(settings.text("请先等待保存、图片或导出任务完成，再关闭/退出", "Wait for saving, image processing or document output before closing / quitting")); return }
+        guard ready, opening == 0, activeFileOperation == nil, saving.isEmpty, reloading.isEmpty, fileOperationLocks.isEmpty, pasteTask == nil, copying.isEmpty, !outputController.busy, !savingDiagram else { notice(settings.text("请先等待文件、保存、图片或导出任务完成，再关闭/退出", "Wait for file, save, image or output tasks before closing / quitting")); return }
         if let current = closeRequest { if terminating { closeRequest = (current.id, true) }; return }
         let request = UUID().uuidString; closeRequest = (request, terminating)
         emit(["kind": "hostCommand", "action": "closeAll", "requestID": request])
@@ -1106,7 +1672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let request = closeRequest, request.id == command["requestID"] as? String else { return }
         let items = command["documents"] as! [[String: Any]]
         let ids = items.compactMap { $0["documentID"] as? String }
-        var permitted = command["permitted"] as? Bool == true && saving.isEmpty && pasteTask == nil && copying.isEmpty && opening == 0 &&
+        var permitted = command["permitted"] as? Bool == true && saving.isEmpty && reloading.isEmpty && fileOperationLocks.isEmpty && pasteTask == nil && copying.isEmpty && opening == 0 &&
             Set(ids) == Set(documents.keys).union(unsupportedFiles.keys) && ids.count == documents.count + unsupportedFiles.count && items.allSatisfy { states[$0["documentID"] as! String]?.revision == $0["revision"] as? Int && states[$0["documentID"] as! String]?.pending == false }
         if permitted {
             do {
@@ -1115,6 +1681,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let revisions = Array(imageRevisions.values); imageRevisions.removeAll(); temporaryImageAccess.removeAll()
                 for revision in revisions { await ordinaryRemoteImages.discard(revision: revision) }
                 await images.finish(); documents.removeAll(); unsupportedFiles.removeAll(); unsupportedIdentities.removeAll(); states.removeAll()
+                keptExternal.removeAll(); externalNotices.removeAll(); documentWatcher.stop()
             } catch { record("documentCloseAllFailure", error); permitted = false; notice(l(String(describing: error))) }
         }
         let terminating = closeRequest?.terminating ?? request.terminating
@@ -1169,7 +1736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "new": Task { @MainActor in await createDocument() }
             case "open": Task { @MainActor in await chooseOpen() }
             case "openRecent": if let url = recentIDs[command["entryID"] as! String] { openRecent(url) }
-            case "home": latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID(); activeDocumentID = nil; updateWindowTitle()
+            case "home": latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID(); activeDocumentID = nil; gitRepository = nil; gitRepositoryFingerprint = ""; emit(["kind": "gitState", "available": false]); updateWindowTitle()
             case "removeRecent":
                 let ids = command["entryIDs"] as! [String]
                 guard ids.allSatisfy({ recentIDs[$0] != nil }) else { throw BridgeFailure.unauthorized }
@@ -1183,6 +1750,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "diagnostic": record("editor." + (command["event"] as! String))
             case "closeEmptyWindow": if documents.isEmpty && unsupportedFiles.isEmpty && initialLoadFinished { requestCloseAll(terminating: false) }
             case "workspaceChildren": Task { @MainActor in await workspaceChildren(command) }
+            case "workspaceCreate": Task { @MainActor in await workspaceCreate(command) }
+            case "workspaceOperation": Task { @MainActor in await fileOperation(command, fromWorkspace: true) }
+            case "tabOperation": Task { @MainActor in await fileOperation(command, fromWorkspace: false) }
+            case "gitOpen": detectGit()
+            case "gitOperation": gitOperation(command)
             case "workspaceRoute": Task { @MainActor in await workspaceRoute(command) }
             case "workspaceMetadata": Task { @MainActor in
                 var dates: [String: Double] = [:]
@@ -1224,23 +1796,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if key == "language" || key == "focusMode" { configureMenu(); updateWindowTitle() }
                     if key == "showWorkspaceRecents" { updateRecentMenu() }
                     // The editor already applied its own validated change. Do not echo an older zoom snapshot over a live gesture.
-                    updateBackground(); if !["editZoom", "readZoom", "outlineWidth", "leftWidth", "rightWidth"].contains(key) { preferencesController.refresh() }
+                    if ["focusMode", "focusEffect", "focusStrength"].contains(key) { preferencesController.syncFocusControls() }
+                    else { updateBackground(); if !["editZoom", "readZoom", "outlineWidth", "leftWidth", "rightWidth"].contains(key) { preferencesController.refresh() } }
                 }
             case "save": Task { @MainActor in await save(command) }
+            case "refreshDocument":
+                Task { @MainActor in await checkExternal(command["documentID"] as! String, manual: true,
+                    expectedRevision: command["revision"] as? Int, discard: command["discard"] as? Bool == true) }
+            case "keepExternal":
+                let id = command["documentID"] as! String
+                if externalNotices[id] != nil { keptExternal.insert(id) }
             case "state":
                 let id = command["documentID"] as! String, revision = command["revision"] as! Int
                 guard revision >= (states[id]?.revision ?? 0) else { throw BridgeFailure.malformed }
                 states[id] = (revision, command["dirty"] as! Bool, command["pending"] as! Bool)
                 updateWindowTitle()
+                detectGit()
             case "activeDocument":
                 activeDocumentID = command["documentID"] as? String
                 if let linkSource = latestLinkSourceID, linkSource != activeDocumentID {
                     latestWorkspaceRequest = nil; latestLinkSourceID = nil
                 }
                 updateWindowTitle()
+                if let id = activeDocumentID { checkExternalDocuments([id]) }
             case "closeDocument": Task { @MainActor in await closeDocument(command) }
             case "closeAllResult": Task { @MainActor in await finishCloseAll(command) }
             case "paste": startPaste(command)
+            case "dropImages": startDrop(command)
             case "resolvePaste": resolvePaste(command)
             case "copyFragment", "copyImage", "copyImageLink": Task { @MainActor in await copyFragment(command) }
             case "beginCopy": beginCopy(command)
@@ -1286,9 +1868,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let result = try await outputController.perform(window: window, documentURL: metadata.url, title: metadata.url == nil ? l("未命名") : metadata.title, printing: command["printing"] as! Bool, lineHeight: settings.lineHeight(reading: mode == "read", source: mode == "source"), confirmed: { await self.notifications.prepare() }, snapshot: {
                 guard let snapshot = try await self.evaluate("return await globalThis.markfine.exportSnapshot(id)", arguments: ["id": id]) as? [String: Any] else { throw BridgeFailure.malformed }; return snapshot
             }, image: { reference in
-                return try await self.readImage(reference, documentID: id)
+                return try await self.readImage(reference, documentID: id, forOutput: true)
             })
-            if case .exported(let url) = result { notice(settings.text("导出成功：", "Export complete: ") + url.lastPathComponent, autoDismiss: true); await notifications.send(success: true, name: url.lastPathComponent, english: settings.english, fileURL: url) }
+            switch result {
+            case .exported(let url, let warning):
+                notice(warning ?? settings.text("导出成功：", "Export complete: ") + url.lastPathComponent, autoDismiss: warning == nil)
+                await notifications.send(success: true, name: url.lastPathComponent, english: settings.english, fileURL: url, warning: warning)
+            case .printed(let warning): if let warning { notice(warning) }
+            case .cancelled: break
+            }
         } catch {
             record("documentOutputFailure", error)
             notice(settings.text("导出／打印未完成：请检查排版参数、字体、图片或输出位置。", "Export / Print did not finish. Check layout options, fonts, images or the output location.") + " " + String(describing: error))

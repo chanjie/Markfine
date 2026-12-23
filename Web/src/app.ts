@@ -1,5 +1,5 @@
 import './offline-policy';
-import { Compartment, EditorSelection, EditorState, Transaction, type Text, type TransactionSpec } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Text, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { markdownSourceHighlighting } from './markdown-source-highlighting';
@@ -14,7 +14,7 @@ import { newID } from './protocol';
 import { documentOutline, type OutlineHeading } from './outline';
 import { bodyLineHeight, editingLineHeight, defaultApplicationPreferences, normalizePreferences, preferencesEffect, sourceModeEffect } from './editor-preferences';
 import { formatContext } from './format-context';
-import { tableComposing, tableHasFocus, focusTableSelection, navigateTable, deleteTableCell,tableCopySelection,tableHasRange,tableCellSelection,tableOwnsSelection,formatTableSelection,tableRows,tableTextViews } from './table-editor';
+import { tableComposing, tableHasFocus, focusTableSelection, navigateTable, deleteTableCell,tableCopySelection,tableHasRange,tableCellSelection,tableOwnsSelection,formatTableSelection,tableRows,tableTextViews, tableDropPosition } from './table-editor';
 import { tableConstruction } from './markdown-input-state';
 import { sourceTableTab, sourceTableContextMenu } from './table-construction';
 import { renderDocument, configureImagePolicy, configureImageSources, clearImagePolicy, rememberImageFailure,
@@ -26,12 +26,14 @@ import { animateScroll, centerCaret, scrollReading, stopScroll, scrollToPosition
 import { showHelp } from './help';
 import { renderEmptyState } from './empty-state';
 import { WorkspaceBrowser, type WorkspaceEntry } from './workspace-browser';
+import { renameMarkdownDialog } from './file-operations';
+import { ImageContextSelection } from './image-context-selection';
 import { DiagramViewer } from './diagram-viewer';
 import { diagramPNG } from './diagram-png';
 import { replaceablePreview } from './preview-state';
 import { tabLabel, closeTargets, showTabMenu, installReadingTabs, installTabLabelMotion, pathTooltip, type TabCloseScope } from './tab-navigation';
-import { SearchHighlights } from './search-highlights';
-import { readingMatchRange } from './reading-search';
+import { SearchHighlights, projectedRange } from './search-highlights';
+import { readingMatchRange, readingCrossBlockRange } from './reading-search';
 import { CopyHighlight } from './copy-highlight';
 import { exportHTML } from './document-output';
 import { fileIcon, fileKind } from './file-icons';
@@ -42,15 +44,15 @@ import { referenceIndex } from './reference-context';
 import { chapterRange,paragraphRange,copyMarkdown,imageSources,inlinePlainText,type SourceRange } from './content-fragment';
 import { replaceImageDestinations } from './image-syntax';
 import { ImageControls, isPreviewImage } from './image-controls';
-import { ImageContextSelection } from './image-context-selection';
-import { contextMenu, preserveContextSelection, isContextGesture } from './context-menu';
+import { contextMenu, contextSelectionFilter, dismissContextMenu, preserveContextSelection, isContextGesture } from './context-menu';
 import { slashMenu } from './slash-menu';
 import { pairedPunctuation } from './paired-punctuation';
 import { continuedStart, listNumberingTransaction, orderedListEditing, orderedMarkerAt } from './ordered-lists';
-import { preserveLineEndings, lineEndings, serializeText, textPresentation, textParagraphRange, renderText, textSnapshot, selectedRawText } from './text-document';
+import { preserveLineEndings, replaceLineEndings, sourceLineEndings, lineEndings, serializeText, textPresentation, textParagraphRange, renderText, textSnapshot, selectedRawText } from './text-document';
 import { markdownInput, markdownTab, listIndentTransaction } from './markdown-input';
 
 interface RecentItem { id: string; name: string; path: string; directory: boolean }
+interface GitState { available: boolean; error?: string; root?: string; branch?: string; tag?: string; commit?: string; detached?: boolean; empty?: boolean; changes?: { path: string; status: string; staged: boolean; conflict: boolean }[]; remotes?: { name: string; url: string }[]; references?: { name: string; kind: string; commit: string; remote: string; local: boolean }[]; history?: { id: string; subject: string }[]; generation?: string }
 
 declare global {
   var __markfineBootstrap: Context;
@@ -63,6 +65,7 @@ export interface EditorDocument {
   scroll?: ReturnType<typeof EditorView.scrollIntoView>; scrollLeft?: number; unsubscribe: () => void;
   resume?: { mode: string; line: number; fraction: number }; resumeShown?: boolean;
   textFile: boolean; language: string; encoding: string;
+  historySlot: Compartment; externalStatus?: string; keepExternal?: boolean; fileLocked?: string;
 }
 interface PasteJob { id: string; documentID: string; revision: number; selection: EditorSelection; cancelRequested: boolean; failure?:string;tableTarget:boolean }
 const context = globalThis.__markfineBootstrap;
@@ -71,6 +74,7 @@ const transport = (body: Record<string, unknown>): void => {
   host.webkit.messageHandlers.markfine.postMessage(body);
 };
 const byID = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const externalReload = Annotation.define<boolean>();
 
 export class EditorApplication {
   readonly documents = new Map<string, EditorDocument>();
@@ -111,6 +115,9 @@ export class EditorApplication {
   private readingPosition = 0;
   private wasEmpty = true;
   private recentItems: RecentItem[] = [];
+  private git?: GitState;
+  private gitView: 'changes' | 'history' | 'refs' = 'changes';
+  private gitSelected = '';
   private missingRecentID = '';
   private recentNoticeTimer = 0;
   private managingRecents = false;
@@ -119,7 +126,7 @@ export class EditorApplication {
   private hintTimer = 0;
   sourceEditing = false;
   private latestOpenRequest = '';
-  private openRequests = new Map<string, { replaceID?: string; pin: boolean; link?: boolean }>();
+  private openRequests = new Map<string, { replaceID?: string; pin: boolean; link?: boolean; created?: boolean }>();
   private stalePreviewIDs = new Set<string>();
   private readonly diagramViewer = new DiagramViewer(async (svg, documentID) => {
     const png = await diagramPNG(svg, async resources => {
@@ -141,9 +148,8 @@ export class EditorApplication {
   private findInputCommitKey = false;
   private findInputJustCommitted = false;
   private searchRoom = 0;
-  private readonly highlights = new SearchHighlights(() => byID(this.reading ? 'reader-content' : 'editor'));
+  private readonly highlights = new SearchHighlights(() => byID(this.reading ? 'reader-content' : 'editor'), query => this.multilineReadingRanges(query));
   private readonly copyHighlight = new CopyHighlight();
-  private readonly imageContextSelection = new ImageContextSelection(() => this.view);
   private diagnostics = new Map<string, number>();
   private readonly dismissedImageNotices = new Set<string>();
   private readonly imageReferences = new WeakMap<Text, string[]>();
@@ -159,35 +165,51 @@ export class EditorApplication {
     change:(id,change)=>{this.edit(id,{changes:change,annotations:isolateHistory.of('full'),userEvent:'input.imageSize'});},
     measure:()=>this.view?.requestMeasure()
   });
-  private readonly workspaceBrowser = new WorkspaceBrowser((kind, fields) => this.post(kind, fields), (entry, generation, pin) => this.openWorkspaceFile(entry, generation, pin),
+  private readonly imageContextSelection = new ImageContextSelection(() => this.view);
+  private readonly workspaceBrowser = new WorkspaceBrowser((kind, fields) => this.post(kind, fields), (entry, generation, pin, created) => this.openWorkspaceFile(entry, generation, pin, created),
     value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); },
     () => this.setFilesHidden(false), message => this.setNotice(message));
 
   constructor() {
     byID('editor').addEventListener('editor-toggle-source', () => this.command('toggleSource'));
-    preserveContextSelection(() => {
-      const item = this.active, editable = !!item && !this.reading && !item.unsupported && !item.imageLocked && !item.copyLocked && !item.closeLocked && !this.composing();
-      return [
-        { label: t('复制', 'Copy'), disabled: !editable, run: () => { void this.copyContent(); } },
-        { label: t('剪切', 'Cut'), disabled: !editable || !item || item.state.selection.main.empty, run: () => { void this.copyContent(undefined, true); } },
-        { label: t('粘贴', 'Paste'), disabled: !editable, run: () => { this.requestPaste(); } }
-      ];
-    });
-    byID('editor').addEventListener('contextmenu', event => {
+    preserveContextSelection((target, x, y) => {
       const item = this.active, view = this.view;
-      if (!item || item.textFile || !view || this.reading || this.composing() || this.closing || item.imageLocked || item.copyLocked || item.closeLocked) return;
-      const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
-      const list = position === null ? null : orderedMarkerAt(view.state, position); if (!list) return;
-      event.preventDefault();
+      if (!item || item.unsupported || !view) return;
+      if (target.closest('#reader') && !target.closest('.image-frame,img,.image-placeholder,button')) {
+        const selected = this.readerSelection();
+        return { actions: [{ label: t('复制', 'Copy'), disabled: !selected,
+          run: () => { if (this.active === item && this.reading && this.readerSelection() === selected) document.execCommand('copy'); } },
+          this.refreshAction(item)] };
+      }
+      if (this.reading || !view.contentDOM.contains(target) || target.closest('.live-table,.image-frame,.image-preview-block,button')) return;
+      const state = view.state, before = state.selection.main, editable = !this.closing && !item.imageLocked && !item.copyLocked && !item.closeLocked && !item.fileLocked && !item.saves.pending && !this.composing();
       const source = item.state.doc;
-      const apply = (action: 'restart' | 'continue') => {
-        if (this.active !== item || item.state.doc !== source || this.reading || this.composing() || this.closing || item.imageLocked || item.copyLocked || item.closeLocked) return;
-        const spec = listNumberingTransaction(item.state, position!, action); if (spec) this.edit(item.id, spec);
-      };
-      contextMenu(event.clientX, event.clientY, [
-        { label: t('重新编号', 'Restart numbering'), run: () => apply('restart') },
-        { label: t('继续编号', 'Continue numbering'), disabled: continuedStart(view.state, list) === null, run: () => apply('continue') }
-      ], 'ordered-list-menu', true);
+      const current = () => this.active === item && item.state.doc === source && !this.reading && !this.composing() &&
+        !this.closing && !item.imageLocked && !item.copyLocked && !item.closeLocked && !item.fileLocked && !item.saves.pending;
+      const position = view.posAtCoords({ x, y }, false);
+      const list = !item.textFile && position !== null ? orderedMarkerAt(state, position) : null;
+      if (list) {
+        const apply = (action: 'restart' | 'continue') => {
+          if (!current()) return;
+          const spec = listNumberingTransaction(item.state, position!, action); if (spec) this.edit(item.id, spec);
+        };
+        return { className: 'ordered-list-menu', actions: [
+          { label: t('重新编号', 'Restart numbering'), disabled: !editable, run: () => apply('restart') },
+          { label: t('继续编号', 'Continue numbering'), disabled: !editable || continuedStart(state, list) === null, run: () => apply('continue') }
+        ] };
+      }
+      const paragraph = position === null ? undefined : item.textFile ? textParagraphRange(state, position) : paragraphRange(state, position);
+      const selection = before.empty ? undefined : { from: before.from, to: before.to };
+      return { actions: [
+        { label: t('复制段落', 'Copy Paragraph'), disabled: !editable || !paragraph || paragraph.from === paragraph.to,
+          run: () => { if (current() && paragraph) void this.copyContent(paragraph, false, undefined, false, undefined, 'paragraph'); } },
+        { label: t('复制选中文字', 'Copy Selected Text'), disabled: !editable || !selection,
+          run: () => { if (current() && selection) void this.copyContent(selection, false, undefined, false, undefined, 'selection'); } },
+        { label: t('剪切', 'Cut'), disabled: !editable || !selection,
+          run: () => { if (current() && selection) void this.copyContent(selection, true); } },
+        { label: t('粘贴', 'Paste'), disabled: !editable, run: () => { if (current()) this.requestPaste(); } },
+        this.refreshAction(item)
+      ] };
     });
     byID<HTMLInputElement>('show-workspace-recents').onchange = event => { const value = (event.target as HTMLInputElement).checked; this.applyPreferences({ showWorkspaceRecents: value }); this.persistPreference('showWorkspaceRecents', value); };
     byID('show-home').onclick = () => this.showHome();
@@ -217,8 +239,30 @@ export class EditorApplication {
     });
     workspace.addEventListener('pointerleave', () => { lastEdge = undefined; });
     byID('toggle-reading').onclick = () => this.command('toggleReading');
-    byID('toggle-source').onclick = () => this.setSourceEditing(!this.sourceEditing);
-    byID('toggle-focus').onclick = () => this.command('toggleFocus');
+    byID('git-status').onclick = () => { this.post('gitOpen'); this.openGitPanel(); };
+    byID('close-git').onclick = () => byID<HTMLDialogElement>('git-dialog').close();
+    byID('edit-options-button').onclick = () => {
+      if (byID('edit-options-control').hidden) return;
+      dismissContextMenu();
+      byID('edit-tools').hidden = !byID('edit-tools').hidden;
+      byID('edit-options-button').setAttribute('aria-expanded', String(!byID('edit-tools').hidden));
+    };
+    byID<HTMLSelectElement>('toggle-source').onchange = event => {
+      this.setSourceEditing((event.target as HTMLSelectElement).value === 'source', false);
+      this.renderModeControls(this.active);
+    };
+    byID<HTMLInputElement>('toggle-focus').onchange = () => { this.command('toggleFocus'); this.renderModeControls(this.active); };
+    byID<HTMLSelectElement>('focus-effect').onchange = event => {
+      const focusEffect = (event.target as HTMLSelectElement).value;
+      this.applyPreferences({ focusEffect }); this.persistPreference('focusEffect', this.preferences.focusEffect);
+    };
+    byID<HTMLInputElement>('focus-strength').oninput = event => {
+      const focusStrength = Number((event.target as HTMLInputElement).value);
+      this.applyPreferences({ focusStrength }); this.persistPreference('focusStrength', this.preferences.focusStrength);
+    };
+    document.addEventListener('pointerdown', event => {
+      if (!(event.target instanceof Element && event.target.closest('#edit-options-control'))) this.hideEditOptions();
+    });
     byID('locate-file').onmousedown = event => { if (event.button === 0) event.preventDefault(); };
     byID('locate-file').onclick = () => this.command('locateWorkspaceFile');
     byID('move-outline').onclick = () => { const side = this.preferences.outlineSide === 'left' ? 'right' : 'left'; this.applyPreferences({ outlineSide: side }); this.persistPreference('outlineSide', side); };
@@ -334,6 +378,11 @@ export class EditorApplication {
     byID('editor').addEventListener('table-copy',event=>{const detail=(event as CustomEvent<{markdown:string;raw:boolean}>).detail;void this.copyContent(undefined,false,detail.markdown,detail.raw);});
     byID('editor').addEventListener('table-copy-request',event=>{void this.copyContent(undefined,!!(event as CustomEvent<{cut:boolean}>).detail.cut);});
     byID('dismiss-notice').onclick = () => this.setNotice('');
+    byID('reload-external').onclick = () => { if (this.active) this.refreshFromDisk(this.active); };
+    byID('keep-external').onclick = () => {
+      const item = this.active; if (!item?.externalStatus) return;
+      item.keepExternal = true; this.post('keepExternal', { documentID: item.id }); this.renderChrome();
+    };
     byID('dismiss-image-policy').onclick = () => { this.dismissedImageNotices.add(this.activeID); this.updateImagePolicyNotice(); };
     byID('load-local-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('local'); };
     byID('load-remote-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('remote'); };
@@ -371,7 +420,7 @@ export class EditorApplication {
       }
       if (this.findInputJustCommitted) this.findInputJustCommitted = false;
       if (event.key === 'Escape') { event.preventDefault(); this.hideFind(); }
-      else if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+      else if (event.key === 'Enter' && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
         event.preventDefault(); if (event.target.id === 'replacement') this.replace(false); else this.find(event.shiftKey);
       }
     });
@@ -384,9 +433,12 @@ export class EditorApplication {
     document.addEventListener('keydown', event => {
       if (event.defaultPrevented || event.isComposing || this.composing()) return;
       if (document.querySelector('dialog[open]')) return;
+      if (event.key === 'Escape' && !byID('edit-tools').hidden) {
+        this.hideEditOptions(); byID('edit-options-button').focus({ preventScroll: true }); event.preventDefault(); return;
+      }
       if (event.key === 'Escape' && !byID('find-panel').hidden) { event.preventDefault(); this.hideFind(); return; }
       if (event.key === 'Escape' && !byID('zoom-menu').hidden) { byID('zoom-menu').hidden = true; byID('zoom-button').setAttribute('aria-expanded', 'false'); event.preventDefault(); return; }
-      if (this.reading && !document.querySelector('dialog[open]') && !(event.target instanceof HTMLInputElement) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (this.reading && !document.querySelector('dialog[open]') && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
         if (event.key === 'Escape') { event.preventDefault(); this.command('toggleReading'); return; }
         if (scrollReading(byID('reader'), event.key)) { this.positionJump++; this.findGeneration++; event.preventDefault(); return; }
       }
@@ -565,7 +617,8 @@ export class EditorApplication {
   }
   private readerSelection(): string {
     const selection = getSelection();
-    if (!selection?.rangeCount || !selection.anchorNode || !byID('reader').contains(selection.anchorNode)) return '';
+    if (!selection?.rangeCount || !selection.anchorNode || !selection.focusNode ||
+        !byID('reader').contains(selection.anchorNode) || !byID('reader').contains(selection.focusNode)) return '';
     return this.active?.textFile ? selectedRawText(this.active.state.doc, byID('reader-content'), selection.getRangeAt(0)) ?? '' : selection.toString();
   }
 
@@ -601,12 +654,13 @@ export class EditorApplication {
       return;
     }
     configureImagePolicy(id, message.imagePolicy);
-    const locks = new Compartment(), numbers = new Compartment(), sourceStyles = new Compartment();
+    const locks = new Compartment(), numbers = new Compartment(), sourceStyles = new Compartment(), historySlot = new Compartment();
     const source = String(message.markdown), separator = source.includes('\r\n') ? '\r\n' : source.includes('\r') ? '\r' : '\n';
     const textFile = message.textFile === true, language = typeof message.language === 'string' ? message.language : '';
     const state = EditorState.create({ doc: source, extensions: [
-      history(), preserveLineEndings(source), EditorView.lineWrapping, pairedPunctuation(),
-      textFile ? textPresentation(language) : [editorMarkdown(), markdownInput(state => state.field(composition, false) === true), orderedListEditing(state => state.field(composition, false) === true), slashMenu(), blockPreview(id, element => this.hydrate(element, id)), documentOutline, this.imageContextSelection.filter],
+      historySlot.of(history()), preserveLineEndings(source), EditorView.lineWrapping, pairedPunctuation(),
+      contextSelectionFilter,
+      textFile ? textPresentation(language) : [editorMarkdown(), markdownInput(state => state.field(composition, false) === true), orderedListEditing(state => state.field(composition, false) === true), slashMenu(), blockPreview(id, element => this.hydrate(element, id)), documentOutline],
       EditorView.scrollHandler.of((view, range, options) => {
         const pending = this.pendingMatch;
         if (options.y !== 'center' || pending?.view !== view || pending.position !== range.head) return false;
@@ -643,21 +697,26 @@ export class EditorApplication {
       } }),
       EditorView.updateListener.of(update => {
         const item = this.documents.get(id); if (!item) return;
+        const reloading = update.transactions.some(transaction => transaction.annotation(externalReload));
         item.state = update.state;
         if (update.docChanged || update.selectionSet) this.copyHighlight.clear();
         if (update.docChanged && this.collapsed.has(id)) this.collapsed.set(id, new Set([...this.collapsed.get(id)!].map(from => update.changes.mapPos(from))));
         if (update.docChanged) {
           this.findGeneration++; if (this.view) stopScroll(this.view.scrollDOM);
           if (!byID('find-panel').hidden) this.highlights.set(byID<HTMLInputElement>('query').value);
-          if (!item.unsupported) item.preview = false; item.saves.edited(update.state.doc, update.state.field(lineEndings).key); this.updateCount();
+          if (!reloading) {
+            if (!item.unsupported) item.preview = false;
+            item.saves.edited(update.state.doc, update.state.field(lineEndings).key);
+          }
+          this.updateCount();
           if (id === this.activeID) this.scheduleImageReferences();
         }
         // A focus-only blur must not replace a TOC button between mousedown and click.
         if (update.docChanged || update.selectionSet) this.renderOutline();
         if (update.docChanged || update.selectionSet || update.focusChanged) this.scheduleHint();
         if (update.docChanged && this.reading) this.renderReading();
-        if (update.docChanged || update.selectionSet && !update.startState.selection.eq(update.state.selection) &&
-            !update.transactions.some(tr => tr.isUserEvent('select.imageSource'))) this.scheduleCenter();
+        if (!reloading && (update.docChanged || update.selectionSet && !update.startState.selection.eq(update.state.selection) &&
+            !update.transactions.some(tr => tr.isUserEvent('select.imageSource')))) this.scheduleCenter();
       })
     ] });
     const saves = new SaveMachine(context, id, state.doc, transport);
@@ -665,7 +724,7 @@ export class EditorApplication {
     saves.lineSeparator = separator;
     const item: EditorDocument = { id, title: String(message.title), path: String(message.path), state, saves, locks,
       imageLocked: false, closeLocked: false,copyLocked:false, numbers, sourceStyles, preview: message.preview === true, unsupported: message.unsupported === true, unsubscribe: () => {}, resume: message.resume as EditorDocument['resume'],
-      textFile, language, encoding: typeof message.encoding === 'string' ? message.encoding : 'UTF-8' };
+      textFile, language, encoding: typeof message.encoding === 'string' ? message.encoding : 'UTF-8', historySlot };
     saves.serialize = text => serializeText(text, item.state.field(lineEndings));
     saves.initializeLineEndings(state.field(lineEndings).key);
     this.documents.set(id, item); item.unsubscribe = saves.subscribe(() => this.renderChrome());
@@ -694,6 +753,7 @@ export class EditorApplication {
     if (next.closeLocked) return false;
     this.documentTransition.cancel();
     if (id === this.activeID) return true;
+    this.hideEditOptions(); dismissContextMenu();
     if (!fromOpen && this.openRequests.get(this.latestOpenRequest)?.link) {
       this.latestOpenRequest = ''; this.openRequests.clear();
     }
@@ -741,6 +801,7 @@ export class EditorApplication {
   }
   private showHome(): void {
     if (this.composing() || this.closing || document.querySelector('dialog[open]')) return;
+    this.hideEditOptions(); dismissContextMenu();
     if (this.reading) this.setReading(false);
     const item = this.active;
     if (item && this.view) {
@@ -759,17 +820,81 @@ export class EditorApplication {
   }
   edit(id: string, spec: TransactionSpec): boolean {
     const item = this.documents.get(id); if (!item) return false;
-    if (item.unsupported && spec.changes) return false;
+    if ((item.unsupported || item.fileLocked) && spec.changes) return false;
     if (this.activeID === id && this.view) this.view.dispatch(spec);
     else { const transaction = item.state.update(spec); item.state = transaction.state; if (transaction.docChanged) { item.scroll = item.scroll?.map(transaction.changes); item.preview = false; item.saves.edited(item.state.doc, item.state.field(lineEndings).key); } }
     return true;
   }
   private lock(item: EditorDocument): void {
-    this.edit(item.id, { effects: item.locks.reconfigure(EditorState.readOnly.of(this.reading || item.unsupported || item.imageLocked || item.closeLocked || item.copyLocked)) });
+    this.edit(item.id, { effects: item.locks.reconfigure(EditorState.readOnly.of(this.reading || item.unsupported || item.imageLocked || item.closeLocked || item.copyLocked || !!item.fileLocked)) });
+  }
+  private canRefresh(item: EditorDocument): boolean {
+    return !!item.path && !item.unsupported && !item.saves.pending && !item.imageLocked && !item.copyLocked && !item.closeLocked && !item.fileLocked && !this.closing && !this.composing();
+  }
+  private refreshAction(item: EditorDocument) {
+    return { label: t('从磁盘刷新文档', 'Refresh Document from Disk'), disabled: !this.canRefresh(item), separatorBefore: true,
+      run: () => { if (this.active === item) this.refreshFromDisk(item); } };
+  }
+  private refreshFromDisk(item: EditorDocument): void {
+    if (!this.canRefresh(item) || this.active !== item) return;
+    const revision = item.saves.revision;
+    const send = (discard: boolean) => {
+      if (this.active === item && this.canRefresh(item) && item.saves.revision === revision)
+        this.post('refreshDocument', { documentID: item.id, requestID: newID(), revision, discard });
+    };
+    if (!item.saves.dirty) { send(false); return; }
+    const dialog = byID<HTMLDialogElement>('reload-dialog');
+    const finish = (discard: boolean) => { dialog.onclick = null; dialog.oncancel = null; dialog.close(); if (discard) send(true); };
+    dialog.onclick = event => { if ((event.target as Element).id === 'confirm-reload') finish(true); else if ((event.target as Element).id === 'cancel-reload') finish(false); };
+    dialog.oncancel = event => { event.preventDefault(); finish(false); };
+    dialog.showModal();
+  }
+  private reloadDocument(message: Record<string, unknown>): boolean {
+    const item = this.documents.get(String(message.documentID)), manual = message.manual === true;
+    if (!item || !this.canRefresh(item) || item.path !== message.path || item.saves.revision !== message.revision ||
+        typeof message.markdown !== 'string' || typeof message.encoding !== 'string' || typeof message.baselineID !== 'string' ||
+        item.saves.dirty && (!manual || message.discard !== true) || item.keepExternal && !manual) return false;
+    const source = message.markdown, normalized = source.replace(/\r\n?/g, '\n'), endings = sourceLineEndings(source);
+    const current = item.state.doc.toString();
+    const changed = normalized !== current || endings.key !== item.state.field(lineEndings).key || item.encoding !== message.encoding;
+    if (changed || item.saves.dirty) {
+      const active = this.active === item && this.view, focused = active && this.view!.dom.contains(document.activeElement);
+      const previousScroll = active && !this.reading ? this.viewportSnapshot() : item.scroll;
+      const reader = active && this.reading ? byID('reader') : undefined;
+      const readerBlock = reader && this.matchBlock(this.readingPosition);
+      const readerOffset = readerBlock?.getBoundingClientRect().top;
+      let prefix = 0, suffix = 0;
+      while (prefix < Math.min(current.length, normalized.length) && current[prefix] === normalized[prefix]) prefix++;
+      while (suffix < Math.min(current.length, normalized.length) - prefix && current[current.length - suffix - 1] === normalized[normalized.length - suffix - 1]) suffix++;
+      const changes = item.state.changes({ from: prefix, to: current.length - suffix, insert: normalized.slice(prefix, normalized.length - suffix) });
+      const scroll = previousScroll?.map(changes);
+      if (reader) this.readingPosition = changes.mapPos(this.readingPosition);
+      const replace: TransactionSpec = { changes, selection: item.state.selection.map(changes),
+        effects: [replaceLineEndings(source), item.historySlot.reconfigure([]), ...(active && !this.reading && scroll ? [scroll] : [])],
+        annotations: [Transaction.addToHistory.of(false), externalReload.of(true)], filter: false };
+      const clearHistory: TransactionSpec = { effects: item.historySlot.reconfigure(history()), annotations: externalReload.of(true), filter: false };
+      if (active) {
+        cancelAnimationFrame(this.centerFrame); this.centerFrame = 0; this.pendingMatch = undefined;
+        this.view!.dispatch(replace); this.view!.dispatch(clearHistory);
+        if (focused && !this.reading && !focusTableSelection(this.view!)) this.view!.focus();
+      } else {
+        item.state = item.state.update(replace).state.update(clearHistory).state;
+        item.scroll = scroll;
+      }
+      if (reader && readerOffset !== undefined) {
+        const next = this.matchBlock(this.readingPosition);
+        if (next) reader.scrollTop += next.getBoundingClientRect().top - readerOffset;
+      }
+    }
+    item.encoding = message.encoding; item.externalStatus = undefined; item.keepExternal = false;
+    item.saves.reloaded(item.state.doc, item.state.field(lineEndings).key, item.encoding, endings.preferred);
+    if (this.active === item && manual) this.setNotice(t('已从磁盘刷新文档', 'Document refreshed from disk'), true);
+    this.renderChrome();
+    return true;
   }
   saveActive(): boolean {
     const item = this.active;
-    if (!item || item.unsupported || this.composing() || item.imageLocked || item.closeLocked ||item.copyLocked) return false;
+    if (!item || item.unsupported || this.composing() || item.imageLocked || item.closeLocked ||item.copyLocked || item.fileLocked) return false;
     this.setNotice(''); item.saves.requestSave(); return true;
   }
   command(action: string): boolean {
@@ -818,11 +943,11 @@ export class EditorApplication {
     if (this.reading) return false;
     if (action === 'paste') { if (!this.view || !(this.view.hasFocus || tableHasFocus(this.view))) return false; this.requestPaste(); return true; }
     if (!this.view || !(this.view.hasFocus || tableHasFocus(this.view))) {
-      if (['undo', 'redo'].includes(action) && document.activeElement instanceof HTMLInputElement) return document.execCommand(action);
+      if (['undo', 'redo'].includes(action) && (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)) return document.execCommand(action);
       return false;
     }
     const item = this.active;
-    if (!item || item.imageLocked || item.closeLocked ||item.copyLocked) return false;
+    if (!item || item.imageLocked || item.closeLocked ||item.copyLocked || item.fileLocked) return false;
     if (action === 'undo' || action === 'redo') {
       const cell = tableHasFocus(this.view);
       if (action === 'undo') undo(this.view); else redo(this.view);
@@ -850,10 +975,12 @@ export class EditorApplication {
 
   showFind(replace: boolean): void {
     if (!this.active || this.composing()) return;
+    const readingSelection = this.reading ? this.readerSelection() : '';
     if (byID('find-panel').hidden) this.readingMatch = undefined;
     byID('find-panel').hidden = false; document.body.classList.add('finding'); this.applyLayout(); this.setFindMode(replace);
     const selected = this.active.state.sliceDoc(this.active.state.selection.main.from, this.active.state.selection.main.to);
-    if (selected && !selected.includes('\n')) byID<HTMLInputElement>('query').value = selected;
+    if (readingSelection) byID<HTMLTextAreaElement>('query').value = readingSelection.replace(/\r\n?/g, '\n');
+    else if (selected && !selected.includes('\n')) byID<HTMLTextAreaElement>('query').value = selected;
     byID<HTMLInputElement>('query').focus(); byID<HTMLInputElement>('query').select();
     this.updateFindCount();
     this.highlights.set(byID<HTMLInputElement>('query').value);
@@ -936,7 +1063,7 @@ export class EditorApplication {
   }
   replace(all: boolean): boolean {
     const item = this.active;
-    if (!item || this.reading || item.imageLocked || item.closeLocked || item.copyLocked || this.composing()) return false;
+    if (!item || this.reading || item.imageLocked || item.closeLocked || item.copyLocked || item.fileLocked || this.composing()) return false;
     const query = byID<HTMLInputElement>('query').value, replacement = byID<HTMLInputElement>('replacement').value;
     if (!query) return false;
     let changes;
@@ -1029,12 +1156,24 @@ export class EditorApplication {
   private matchRange(block: HTMLElement, position: number, end?: number): Range | undefined {
     const query = byID<HTMLInputElement>('query').value; if (!this.active || !query) return;
     if (this.reading && !this.active.textFile && end !== undefined) {
-      const projected = readingMatchRange(this.active.state, block, position, end);
+      const last = this.matchBlock(Math.max(position, end - 1));
+      const projected = readingMatchRange(this.active.state, block, position, end) ??
+        (last && last !== block ? readingCrossBlockRange(this.active.state, block, last, position, end) : undefined);
       if (projected) return projected;
       // Some Markdown structures have no literal rendered counterpart (a link
       // destination, for example). Do not highlight a different occurrence.
       const line = this.active.state.doc.lineAt(position);
       if (line.text.includes('[') || line.text.includes('<!--')) return;
+    }
+    if (this.reading && this.active.textFile && end !== undefined) {
+      const doc = this.active.state.doc, startLine = doc.lineAt(position), endLine = doc.lineAt(end);
+      const last = this.matchBlock(end);
+      const start = projectedRange(block, startLine.text, position - startLine.from, position - startLine.from);
+      const finish = last && projectedRange(last, endLine.text, end - endLine.from, end - endLine.from);
+      if (start && finish) {
+        const range = document.createRange(); range.setStart(start.startContainer, start.startOffset); range.setEnd(finish.endContainer, finish.endOffset);
+        return range;
+      }
     }
     if (!this.reading && end !== undefined && this.view) {
       const cells = block.tagName === 'TR' ? tableTextViews(this.view, position, end) : [];
@@ -1065,6 +1204,25 @@ export class EditorApplication {
     const ordinal = [...this.active.state.doc.sliceString(from,position).matchAll(literalPattern(query))].length;
     return this.highlights.matchRange(block, ordinal);
   }
+  private *multilineReadingRanges(query: string): Iterable<Range> {
+    const item = this.active;
+    if (!item || !this.reading) return;
+    const port = byID('reader').getBoundingClientRect();
+    const visible = [...byID('reader-content').querySelectorAll<HTMLElement>('[data-source-line]')].filter(block => {
+      const bounds = block.getBoundingClientRect(); return bounds.bottom >= port.top - 60 && bounds.top <= port.bottom + 60;
+    });
+    if (!visible.length) return;
+    const lines = visible.map(block => Number(block.dataset.sourceLine) + 1);
+    const from = item.state.doc.line(Math.max(1, Math.min(...lines))).from;
+    const to = item.state.doc.line(Math.min(item.state.doc.lines, Math.max(...lines) + 1)).to;
+    for (const match of item.state.doc.toString().matchAll(literalPattern(query))) {
+      const end = match.index + match[0].length;
+      if (end <= from) continue;
+      if (match.index > to) break;
+      const block = this.matchBlock(match.index), range = block && this.matchRange(block, match.index, end);
+      if (range) yield range;
+    }
+  }
   private ensureSearchRoom(top: number): void {
     if (top >= 0 || byID('find-panel').hidden) return;
     this.searchRoom += -top; document.documentElement.style.setProperty('--search-top-room',this.searchRoom+'px'); byID('main').getBoundingClientRect(); this.view?.requestMeasure();
@@ -1078,13 +1236,21 @@ export class EditorApplication {
     this.view?.requestMeasure();
   }
 
-  requestPaste(): boolean {
+  requestPaste(drop?: { requestID: string; x: number; y: number }): boolean {
     const item = this.active;
-    if (!item || item.unsupported || this.reading || this.composing() || item.closeLocked || item.imageLocked ||item.copyLocked) return false;
+    if (!item || item.unsupported || this.reading || this.composing() || item.closeLocked || item.imageLocked ||item.copyLocked || item.fileLocked || drop && item.textFile) return false;
     if (this.pasteJob || item.saves.pending) { this.setNotice(t('请先等待当前图片任务或该文档保存完成', 'Wait for the current image task or document save to finish')); return false; }
-    const job: PasteJob = { id: newID(), documentID: item.id, revision: item.saves.revision, selection: item.state.selection, cancelRequested: false,tableTarget:!!this.view&&(tableHasFocus(this.view)||tableHasRange(this.view)) };
+    let selection = item.state.selection, tableTarget = !!this.view && (tableHasFocus(this.view) || tableHasRange(this.view));
+    if (drop && this.view) {
+      const point = { x: drop.x, y: drop.y }, target = document.elementFromPoint(point.x, point.y);
+      if (!target || !byID('editor').contains(target)) return false;
+      const cell = !this.sourceEditing ? tableDropPosition(this.view, target, point) : undefined;
+      const position = cell ?? this.view.posAtCoords(point);
+      if (position != null) { selection = EditorSelection.single(position); tableTarget = cell !== undefined; }
+    }
+    const job: PasteJob = { id: drop?.requestID ?? newID(), documentID: item.id, revision: item.saves.revision, selection, cancelRequested: false, tableTarget };
     this.pasteJob = job; item.imageLocked = true; this.lock(item); this.renderChrome();
-    this.post('paste', { documentID: item.id, requestID: job.id, revision: job.revision, anchor: job.selection.main.anchor, head: job.selection.main.head });
+    this.post(drop ? 'dropImages' : 'paste', { documentID: item.id, requestID: job.id, revision: job.revision, anchor: job.selection.main.anchor, head: job.selection.main.head });
     return true;
   }
   cancelPaste(): void {
@@ -1101,7 +1267,14 @@ export class EditorApplication {
     if (!item) return;
     item.imageLocked = false; this.lock(item);
     if (message.outcome === 'success' && !job.cancelRequested && item.saves.revision === job.revision) {
-      let insert = typeof message.reference === 'string' ? `![${t('图片', 'Image')}](${message.reference})` : typeof message.text === 'string' ? message.text : '';
+      const references = Array.isArray(message.references) ? message.references.filter((reference): reference is string => typeof reference === 'string') : [];
+      let insert = references.length ? references.map(reference => `![${t('图片', 'Image')}](${reference})`).join('\n')
+        : typeof message.reference === 'string' ? `![${t('图片', 'Image')}](${message.reference})` : typeof message.text === 'string' ? message.text : '';
+      if (references.length > 1 && !job.tableTarget) {
+        const first = item.state.doc.lineAt(job.selection.main.from), last = item.state.doc.lineAt(job.selection.main.to);
+        if (job.selection.main.from > first.from) insert = '\n' + insert;
+        if (job.selection.main.to < last.to) insert += '\n';
+      }
       if(job.tableTarget)insert=insert.replace(/\r\n?|\n/g,' ').replace(/(?<!\\)\|/g,'\\|');
       if (insert) this.edit(item.id, { changes: { from: job.selection.main.from, to: job.selection.main.to, insert },
         selection: EditorSelection.single(job.selection.main.from + insert.length), userEvent: 'input.paste', annotations: isolateHistory.of('full') });
@@ -1111,17 +1284,17 @@ export class EditorApplication {
 
   private canCopyImage(id:string):boolean {
     const item=this.active;
-    return !!item&&item.id===id&&!item.imageLocked&&!item.copyLocked&&!item.closeLocked&&!this.closing&&!this.composing();
+    return !!item&&item.id===id&&!item.imageLocked&&!item.copyLocked&&!item.closeLocked&&!item.fileLocked&&!this.closing&&!this.composing();
   }
-  private async copyContent(range?:SourceRange,cut=false,provided?:string,raw=false,asset?:{resource:string;path?:boolean}):Promise<void>{
-    const item=this.active;if(!item||item.unsupported||item.imageLocked||item.copyLocked||item.closeLocked||this.composing()||cut&&this.reading)return;
+  private async copyContent(range?:SourceRange,cut=false,provided?:string,raw=false,asset?:{resource:string;path?:boolean},scope?:'paragraph'|'selection'):Promise<void>{
+    const item=this.active;if(!item||item.unsupported||item.imageLocked||item.copyLocked||item.closeLocked||item.fileLocked||this.composing()||cut&&this.reading)return;
     const state=item.state,before=state.doc,table=!range&&this.view?tableCopySelection(this.view):undefined;
     const implicitRange=range===undefined&&provided===undefined;
     const cell=!range&&provided===undefined&&!table&&this.view&&!this.sourceEditing&&!item.textFile?tableCellSelection(this.view):undefined;
     if(cut&&!range&&provided===undefined&&!table&&state.selection.main.empty&&!cell?.selected)return;
     if(cell)range={from:cell.from,to:cell.to};
     if(!range&&provided===undefined&&!table){const selected=state.selection.main;range=selected.empty?(item.textFile?textParagraphRange(state):paragraphRange(state)):{from:selected.from,to:selected.to};}
-    const flashRange=implicitRange&&!cut&&!table&&provided===undefined&&(cell?!cell.selected:state.selection.main.empty)?range:undefined;
+    const flashRange=scope==='paragraph'||implicitRange&&!cut&&!table&&provided===undefined&&(cell?!cell.selected:state.selection.main.empty)?range:undefined;
     raw ||= item.textFile || !!cell;
     const markdown=provided??table?.markdown??(range?(item.textFile?state.sliceDoc(range.from,range.to):cell?inlinePlainText(state.sliceDoc(range.from,range.to),state.field(referenceIndex).context):copyMarkdown(state,range)):'');
     if(!markdown)return;
@@ -1146,7 +1319,8 @@ export class EditorApplication {
       if (this.activeID === item.id) {
         if(cut&&!removed){this.copyFeedback('',feedback);this.setNotice(t('已复制，剪切未执行。请重新选择后再试。','Copied. Cut was not applied; select the content and try again.'));}
         else {
-          this.copyFeedback(cut?t('已剪切','Cut'):t('已复制','Copied'),feedback,1200);
+          this.copyFeedback(cut?t('已剪切','Cut'):scope==='paragraph'?t('已复制段落','Paragraph copied'):
+            scope==='selection'?t('已复制选中文字','Selected text copied'):t('已复制','Copied'),feedback,1200);
           if(flashRange&&this.view&&!this.reading&&item.state.doc===before)this.copyHighlight.show(this.view,flashRange);
         }
       }
@@ -1168,7 +1342,7 @@ export class EditorApplication {
   }
   async closeTab(id: string): Promise<boolean> {
     const item = this.documents.get(id);
-    if (!item || this.closing || item.imageLocked ||item.copyLocked|| this.composing()) return false;
+    if (!item || this.closing || item.imageLocked ||item.copyLocked||item.fileLocked|| this.composing()) return false;
     this.closing = true;
     try {
       if (id === this.activeID) this.rememberPosition();
@@ -1200,7 +1374,7 @@ export class EditorApplication {
   private async closeAll(requestID: string): Promise<void> {
     this.rememberPosition();
     let permitted = false;
-    if (!this.closing && !this.pasteJob && ![...this.documents.values()].some(item=>item.copyLocked) && !this.composing()) {
+    if (!this.closing && !this.pasteJob && ![...this.documents.values()].some(item=>item.copyLocked || item.fileLocked) && !this.composing()) {
       this.closing = true;
       const ids = [...this.documents.keys()];
       permitted = await protectCloseAll([...this.documents.values()].map(item => item.saves), machine => this.chooseClose(this.documents.get(machine.documentID)!));
@@ -1270,7 +1444,12 @@ export class EditorApplication {
   }
   private updateCount(): void {
     const item = this.active;
-    byID('count').textContent = item && !item.unsupported ? `${item.state.doc.length.toLocaleString()} ${t('字符', 'characters')} · ${item.state.doc.lines} ${t('行', 'lines')}${item.textFile ? ' · '+item.encoding : ''}` : item ? '—' : 'Markdown · UTF-8';
+    const available = !!item && !item.unsupported;
+    const count = available ? `${item.state.doc.length.toLocaleString()} ${t('字符', 'characters')}${this.reading ? '' : ` · ${item.state.doc.lines} ${t('行', 'lines')}`} · ${item.encoding}` : '';
+    byID('statistics').hidden = !available;
+    byID('statistics').title = count;
+    byID('statistics').setAttribute('aria-label', count);
+    byID('count').textContent = count;
     byID('zoom-button').textContent = `${Math.round(this.zoom * 100)}%`;
     this.updateFindCount();
   }
@@ -1358,7 +1537,7 @@ export class EditorApplication {
   }
   renderChrome(): void {
     const tabs = byID('tabs'), peers = [...this.documents.values()].filter(item => !this.stalePreviewIDs.has(item.id));
-    const key = JSON.stringify([this.activeID, this.preferences.locale, peers.map(item => [item.id, item.title, item.path, item.saves.dirty, item.preview, item.unsupported, item.imageLocked, item.closeLocked, item.copyLocked])]);
+    const key = JSON.stringify([this.activeID, this.preferences.locale, peers.map(item => [item.id, item.title, item.path, item.saves.dirty, item.preview, item.unsupported, item.imageLocked, item.closeLocked, item.copyLocked, item.fileLocked])]);
     if (key !== this.renderedTabsKey) {
       this.renderedTabsKey = key; document.getElementById('path-tooltip')?.remove(); tabs.replaceChildren();
       for (const item of peers) {
@@ -1368,11 +1547,26 @@ export class EditorApplication {
       if (item.saves.dirty) { const dot = document.createElement('span'); dot.className = 'dirty'; dot.setAttribute('aria-label', t('未保存', 'Unsaved')); select.append(dot); }
       const clip = document.createElement('span'), label = document.createElement('span');
       clip.className = 'tab-label-viewport'; label.className = 'tab-label-text'; label.textContent = tabLabel(item, peers); clip.append(label); select.append(clip);
-      row.oncontextmenu = event => { if (!this.composing() && !this.closing) showTabMenu(event, [...this.documents.keys()].filter(id => !this.stalePreviewIDs.has(id)), item.id, scope => void this.closeTabs(item.id, scope)); };
+      row.oncontextmenu = event => {
+        event.preventDefault(); if (this.composing() || this.closing) return;
+        const path = item.path;
+        const operation = (action: string, name = '') => {
+          if (this.documents.get(item.id) !== item || !path || item.path !== path) return;
+          this.post('tabOperation', { documentID: item.id, requestID: newID(), action, name });
+        };
+        showTabMenu(event, [...this.documents.keys()].filter(id => !this.stalePreviewIDs.has(id)), item.id, scope => void this.closeTabs(item.id, scope), [
+          { label: t('在访达中打开', 'Reveal in Finder'), disabled: !path, run: () => operation('reveal') },
+          { label: t('复制文件', 'Copy File'), disabled: !path, run: () => operation('copyFile') },
+          { label: t('重命名', 'Rename'), disabled: !path || item.textFile || item.unsupported, run: () => renameMarkdownDialog(item.title, name => operation('rename', name)) },
+          { label: t('复制相对路径', 'Copy Relative Path'), disabled: !path, run: () => operation('relative') },
+          { label: t('复制绝对路径', 'Copy Absolute Path'), disabled: !path, run: () => operation('absolute') },
+          { label: t('移至回收站', 'Move to Trash'), disabled: !path, destructive: true, run: () => operation('trash') }
+        ]);
+      };
       select.onclick = () => this.activate(item.id);
       select.ondblclick = () => this.pin(item);
       const close = document.createElement('button'); close.type = 'button'; close.className = 'close-tab'; close.textContent = '×'; close.setAttribute('aria-label', `${t('关闭', 'Close')} ${this.displayTitle(item)}`);
-      close.onclick = () => { void this.closeTab(item.id); }; close.disabled = item.imageLocked || item.closeLocked ||item.copyLocked;
+      close.onclick = () => { void this.closeTab(item.id); }; close.disabled = item.imageLocked || item.closeLocked ||item.copyLocked || !!item.fileLocked;
       row.append(select, close); tabs.append(row);
       }
     }
@@ -1390,6 +1584,10 @@ export class EditorApplication {
     byID('unsupported').hidden = !item?.unsupported; byID('unsupported-name').textContent = item?.unsupported ? item.title : '';
     byID('editor').hidden = !item || this.reading || !!item.unsupported;
     byID('notice').hidden = !this.notice; byID('notice-text').textContent = this.notice;
+    byID('external-change-notice').hidden = !item?.externalStatus;
+    byID('external-change-text').textContent = item?.externalStatus ?? '';
+    byID<HTMLButtonElement>('reload-external').disabled = !item || !this.canRefresh(item);
+    byID('keep-external').hidden = !item?.saves.dirty || !!item.keepExternal;
     byID('paste-progress').hidden = !this.pasteJob;
     if (this.pasteJob) byID('paste-label').textContent = this.pasteJob.failure??`${this.pasteJob.cancelRequested ? t('正在取消', 'Cancelling') : t('正在粘贴图片', 'Pasting image')}… · ${this.documents.get(this.pasteJob.documentID)?.title ?? ''}`;
     byID('retry-paste').hidden=byID('local-paste').hidden=!this.pasteJob?.failure;
@@ -1397,7 +1595,53 @@ export class EditorApplication {
     const english = { loaded: 'Opened', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
     byID('status').textContent = item ? item.saves.error || `${t(labels[item.saves.state], english[item.saves.state])}${item.saves.dirty ? t(' · 有未保存修改', ' · Unsaved changes') : ''}${item.savedAt ? ' · ' + formatTimestamp(item.savedAt, this.preferences.timeZone) : ''}` : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
     this.updateCount(); this.renderOutline(); this.scheduleHint(); this.updateImagePolicyNotice();
+    this.renderGitStatus();
   }
+  private renderGitStatus(): void {
+    const button = byID<HTMLButtonElement>('git-status');
+    button.hidden = false;
+    if (!this.git?.available) { byID('git-status-label').textContent = 'Git'; return; }
+    const name = this.git.detached ? this.git.tag || `HEAD · ${(this.git.commit ?? '').slice(0, 8)}` : `${this.git.branch || 'HEAD'} · ${(this.git.commit ?? '暂无提交').slice(0, 8)}`;
+    byID('git-status-label').textContent = name; button.title = `${name}\n${this.git.root ?? ''}`;
+  }
+  private openGitPanel(): void { const dialog = byID<HTMLDialogElement>('git-dialog'); if (!dialog.open) dialog.showModal(); this.renderGitPanel(); }
+  private gitCommand(operation: string, values: Partial<{ remote: string; reference: string; expected: string; message: string; paths: string[] }> = {}): void {
+    this.post('gitOperation', { requestID: newID(), operation, remote: values.remote ?? '', reference: values.reference ?? this.git?.branch ?? '', expected: values.expected ?? this.git?.commit ?? '', message: values.message ?? '', paths: values.paths ?? [] });
+  }
+  private renderGitPanel(): void {
+    const panel = byID('git-panel'); panel.replaceChildren();
+    if (!this.git?.available) {
+      const message = document.createElement('p'); message.className = 'git-panel-message'; message.textContent = this.git?.error ?? t('未检测到 Git 仓库。', 'No Git repository detected.'); panel.append(message);
+      const clone = document.createElement('div'); clone.className = 'git-panel-actions';
+      const address = document.createElement('input'); address.placeholder = 'https://example.org/team/notebook.git'; address.style.flex = '1';
+      const cloneButton = document.createElement('button'); cloneButton.textContent = t('克隆', 'Clone'); cloneButton.onclick = () => this.gitCommand('clone', { remote: address.value, reference: address.value.split('/').pop()?.replace(/\.git$/i, '') ?? '' });
+      const initButton = document.createElement('button'); initButton.textContent = t('初始化仓库', 'Initialize Repository'); initButton.onclick = () => this.gitCommand('init');
+      clone.append(address, cloneButton, initButton); panel.append(clone); return;
+    }
+    const toolbar = document.createElement('div'); toolbar.className = 'git-panel-toolbar';
+    const title = document.createElement('strong'); title.textContent = `${this.git.root} · ${this.git.branch || 'HEAD'}`; toolbar.append(title);
+    const refresh = document.createElement('button'); refresh.textContent = t('刷新', 'Refresh'); refresh.onclick = () => this.gitCommand('refresh'); toolbar.append(refresh);
+    const abort = document.createElement('button'); abort.textContent = t('中止合并／变基', 'Abort Merge / Rebase'); abort.onclick = () => this.gitCommand('abort'); toolbar.append(abort); panel.append(toolbar);
+    const grid = document.createElement('div'); grid.className = 'git-panel-grid';
+    const nav = document.createElement('nav'); nav.className = 'git-panel-nav';
+    for (const [key, label] of [['changes', t('变更', 'Changes')], ['history', t('提交历史', 'History')], ['refs', t('分支与 Tag', 'Branches & Tags')]] as const) {
+      const button = document.createElement('button'); button.textContent = label; button.classList.toggle('active', this.gitView === key); button.onclick = () => { this.gitView = key; this.renderGitPanel(); }; nav.append(button);
+    }
+    grid.append(nav); const main = document.createElement('section'); main.className = 'git-panel-main';
+    if (this.gitView === 'changes') this.renderGitChanges(main); else if (this.gitView === 'history') this.renderGitHistory(main); else this.renderGitRefs(main);
+    grid.append(main); panel.append(grid);
+  }
+  private renderGitChanges(main: HTMLElement): void {
+    const changes = this.git?.changes ?? [];
+    if (!changes.length) { main.textContent = t('工作区没有变更。', 'The working tree is clean.'); return; }
+    const list = document.createElement('div'); list.className = 'git-file-list';
+    for (const change of changes) { const row = document.createElement('button'); row.className = 'git-file' + (change.path === this.gitSelected ? ' active' : ''); row.append(document.createTextNode(change.conflict ? '!' : change.staged ? 'S' : change.status)); const path = document.createElement('code'); path.textContent = change.path; row.append(path); row.onclick = () => { this.gitSelected = change.path; this.renderGitPanel(); }; list.append(row); }
+    main.append(list); const selected = changes.find(change => change.path === this.gitSelected) ?? changes[0]; const actions = document.createElement('div'); actions.className = 'git-panel-actions';
+    const stage = document.createElement('button'); stage.textContent = selected.staged ? t('取消暂存', 'Unstage') : t('暂存', 'Stage'); stage.onclick = () => this.gitCommand(selected.staged ? 'unstage' : 'stage', { paths: [selected.path] }); actions.append(stage);
+    const message = document.createElement('input'); message.placeholder = t('提交说明', 'Commit message'); message.style.flex = '1'; const commit = document.createElement('button'); commit.textContent = t('提交', 'Commit'); commit.onclick = () => this.gitCommand('commit', { message: message.value }); actions.append(message, commit); main.append(actions);
+  }
+  private renderGitHistory(main: HTMLElement): void { const list = document.createElement('div'); list.className = 'git-file-list'; for (const commit of this.git?.history ?? []) { const row = document.createElement('button'); row.className = 'git-file'; row.textContent = `${commit.id.slice(0, 10)} · ${commit.subject}`; list.append(row); } main.append(list); }
+  private renderGitRefs(main: HTMLElement): void { const list = document.createElement('div'); list.className = 'git-file-list'; for (const ref of this.git?.references ?? []) { const row = document.createElement('button'); row.className = 'git-file'; row.textContent = `${ref.kind === 'tag' ? 'Tag' : ref.remote ? 'Remote' : 'Branch'} · ${ref.name} · ${ref.commit.slice(0, 8)}`; row.onclick = () => { if (ref.kind === 'branch' && ref.local) this.gitCommand('switch', { reference: ref.name, expected: ref.commit }); }; list.append(row); } const fetch = document.createElement('button'); fetch.textContent = t('Fetch 全部远端', 'Fetch All Remotes'); fetch.onclick = () => this.gitCommand('fetch', { remote: '*' }); main.append(list, fetch); }
   private renderModeControls(item: EditorDocument | undefined): void {
     const available = !!item && !item.unsupported, mode = byID<HTMLButtonElement>('toggle-reading');
     mode.hidden = !available;
@@ -1405,13 +1649,27 @@ export class EditorApplication {
     mode.title = this.reading ? t('切换到编辑模式 · ⇧⌘R', 'Switch to editing · ⇧⌘R') : t('切换到阅读模式 · ⇧⌘R', 'Switch to reading · ⇧⌘R');
     byID('mode-name').textContent = this.reading ? t('阅读模式', 'Reading mode') : t('编辑模式', 'Editing mode');
     const editingMarkdown = available && !item?.textFile && !this.reading;
-    byID('edit-tools').hidden = !editingMarkdown;
-    for (const id of ['toggle-source', 'toggle-focus'])
-      byID<HTMLButtonElement>(id).disabled = !editingMarkdown;
-    byID('toggle-source').setAttribute('aria-pressed', String(this.sourceEditing));
-    byID('source-mode-name').textContent = this.sourceEditing ? t('源代码', 'Source') : t('所见即所得', 'Live editing');
-    byID('toggle-source').title = this.sourceEditing ? t('切换到所见即所得 · ⌘/', 'Switch to live editing · ⌘/') : t('切换到源代码 · ⌘/', 'Switch to source · ⌘/');
-    byID('toggle-focus').setAttribute('aria-checked', String(this.preferences.focusMode));
+    byID('edit-options-control').hidden = !editingMarkdown;
+    if (!editingMarkdown) this.hideEditOptions();
+    const source = byID<HTMLSelectElement>('toggle-source'), focus = byID<HTMLInputElement>('toggle-focus');
+    const effect = byID<HTMLSelectElement>('focus-effect'), strength = byID<HTMLInputElement>('focus-strength');
+    source.disabled = focus.disabled = !editingMarkdown;
+    source.value = this.sourceEditing ? 'source' : 'live';
+    focus.checked = this.preferences.focusMode;
+    focus.setAttribute('aria-checked', String(focus.checked));
+    effect.value = this.preferences.focusEffect;
+    effect.disabled = !editingMarkdown || !focus.checked;
+    strength.value = String(this.preferences.focusStrength);
+    strength.disabled = effect.disabled || effect.value !== 'frosted';
+    byID('focus-strength-value').textContent = strength.value;
+    byID('focus-options-note').textContent = !focus.checked
+      ? t('已关闭专注，保留上次的效果和强度。', 'Focus is off. Your effect and strength are retained.')
+      : effect.value === 'classic' ? t('经典置灰不使用柔焦强度。', 'Classic dimming does not use blur strength.')
+      : t('当前段落保持清晰，其余内容按距离柔焦。', 'The current paragraph stays clear; other content softens by distance.');
+  }
+  private hideEditOptions(): void {
+    byID('edit-tools').hidden = true;
+    byID('edit-options-button').setAttribute('aria-expanded', 'false');
   }
   receive(message: Record<string, unknown>): boolean {
     if (message.protocolVersion !== 1 || message.sessionID !== context.sessionID) return false;
@@ -1461,6 +1719,40 @@ export class EditorApplication {
     else if (kind === 'initialReady') {
       if (!this.reading) this.view?.focus();
     } else if (kind === 'preferences') this.applyPreferences(message.preferences);
+    else if (kind === 'reloadDocument') return this.reloadDocument(message);
+    else if (kind === 'externalStatus') {
+      const item = this.documents.get(String(message.documentID));
+      if (item) { item.externalStatus = typeof message.text === 'string' && message.text ? message.text : undefined; this.renderChrome(); }
+    }
+    else if (kind === 'gitState') {
+      this.git = message.available === true ? message as unknown as GitState : { available: false, error: String(message.error ?? '') };
+      this.renderGitStatus(); if (byID<HTMLDialogElement>('git-dialog').open) this.renderGitPanel();
+    } else if (kind === 'gitOperationReceipt') {
+      if (message.outcome !== 'success') this.setNotice(String(message.error ?? t('Git 操作失败。', 'Git operation failed.')));
+      this.post('gitOpen');
+    }
+    else if (kind === 'fileOperationLock') {
+      const id = String(message.operationID), targets = message.documents as { documentID: string; revision: number }[];
+      if (!id || !Array.isArray(targets) || this.closing || this.composing()) return false;
+      const items = targets.map(target => this.documents.get(target.documentID));
+      if (!items.every((item, index) => item && item.saves.revision === targets[index].revision && !item.saves.dirty &&
+          !item.saves.pending && !item.imageLocked && !item.copyLocked && !item.closeLocked && !item.fileLocked)) return false;
+      for (const item of items) { item!.fileLocked = id; this.lock(item!); }
+      this.renderChrome();
+    } else if (kind === 'fileOperationUnlock') {
+      for (const item of this.documents.values()) if (item.fileLocked === message.operationID) { item.fileLocked = undefined; this.lock(item); }
+      this.renderChrome();
+    } else if (kind === 'fileTabsClosed') {
+      const ids = message.documentIDs as string[];
+      if (!Array.isArray(ids) || !ids.every(id => this.documents.get(id)?.fileLocked === message.operationID)) return false;
+      for (const id of ids.filter(id => id !== this.activeID)) this.remove(this.documents.get(id)!);
+      if (ids.includes(this.activeID)) this.remove(this.documents.get(this.activeID)!);
+      this.renderChrome();
+    } else if (kind === 'fileRenamed') {
+      const item = this.documents.get(String(message.documentID));
+      if (!item || item.fileLocked !== message.operationID || typeof message.title !== 'string' || typeof message.path !== 'string') return false;
+      item.title = message.title; item.path = message.path; this.renderChrome();
+    }
     else if (kind === 'saveReceipt') {
       const item = this.documents.get(String(message.documentID));
       if (!item || !item.saves.accepts(message)) return false;
@@ -1471,6 +1763,9 @@ export class EditorApplication {
         item.savedAt = typeof message.savedAt === 'number' ? message.savedAt : Date.now();
       }
       item.saves.receive(message); this.renderChrome();
+    } else if (kind === 'prepareDrop') {
+      if (this.activeID !== message.documentID || typeof message.requestID !== 'string' || typeof message.x !== 'number' || typeof message.y !== 'number') return false;
+      return this.requestPaste({ requestID: message.requestID, x: message.x, y: message.y });
     } else if (kind === 'pasteReceipt') this.pasteReceipt(message);
     else if (kind === 'closeReceipt'||kind==='copyReceipt'||kind==='beginCopyReceipt'||kind==='diagramReceipt') {
       const id = String(message.requestID), resolve = this.requests.get(id); this.requests.delete(id); resolve?.(message);
@@ -1504,14 +1799,14 @@ export class EditorApplication {
     this.preferences = normalizePreferences(value, this.preferences);
     byID<HTMLInputElement>('show-workspace-recents').checked = this.preferences.showWorkspaceRecents;
     setLanguage(this.preferences.locale); localizePage(); renderEmptyState();
-    if (before.focusMode !== this.preferences.focusMode || before.lineNumbers !== this.preferences.lineNumbers || before.shortcutHints !== this.preferences.shortcutHints || before.locale !== this.preferences.locale)
+    if (before.focusMode !== this.preferences.focusMode || before.focusEffect !== this.preferences.focusEffect || before.lineNumbers !== this.preferences.lineNumbers || before.shortcutHints !== this.preferences.shortcutHints || before.locale !== this.preferences.locale)
       for (const item of this.documents.values()) this.edit(item.id, { effects: preferencesEffect.of(this.preferences) });
     let fonts = document.getElementById('user-fonts'); if (!fonts) { fonts = document.createElement('style'); fonts.id = 'user-fonts'; document.head.append(fonts); }
     const rules = `@font-face{font-family:"Markfine Latin";src:local(${JSON.stringify(this.preferences.fontEnglish)});unicode-range:U+0000-024F,U+1E00-1EFF}@font-face{font-family:"Markfine CJK";src:local(${JSON.stringify(this.preferences.fontChinese)});unicode-range:U+0250-1DFF,U+2000-10FFFF}`;
     if (fonts.textContent !== rules) fonts.textContent = rules;
     this.workspaceBrowser.setPreferences(this.preferences.showAllFiles, this.preferences.timeZone); this.moveOutline(this.preferences.outlineSide, before.outlineSide !== this.preferences.outlineSide);
     this.moveNavigation(byID('files-panel'), this.preferences.filesSide, before.filesSide !== this.preferences.filesSide);
-    this.applyLayout(); this.renderChrome(); if (this.reading) this.renderReading(); else if (Object.entries(this.preferences).some(([key, value]) => !['showWorkspaceRecents', 'focusMode'].includes(key) && value !== before[key as keyof typeof before])) this.scheduleCenter();
+    this.applyLayout(); this.renderChrome(); if (this.reading) this.renderReading(); else if (Object.entries(this.preferences).some(([key, value]) => !['showWorkspaceRecents', 'focusMode', 'focusEffect', 'focusStrength'].includes(key) && value !== before[key as keyof typeof before])) this.scheduleCenter();
   }
   private displayTitle(item: EditorDocument): string { return item.path ? item.title : t('未命名', 'Untitled'); }
   private persistPreference(key: string, value: unknown, delay = 0): void {
@@ -1536,6 +1831,7 @@ export class EditorApplication {
     }
     root.style.setProperty('--outline-width', `${this.preferences[this.preferences.outlineSide === 'left' ? 'leftWidth' : 'rightWidth']}px`);
     root.style.setProperty('--content-zoom', String(this.zoom)); root.style.setProperty('--editor-height', `${byID('main').clientHeight}px`);
+    root.style.setProperty('--focus-frost-strength', String(this.preferences.focusStrength / 100));
     root.style.setProperty('--line-spacing', String(this.preferences[this.reading ? 'readLineSpacing' : 'editLineSpacing']));
     root.style.setProperty('--body-line-height', String((this.reading || this.sourceEditing || this.active?.textFile ? bodyLineHeight : editingLineHeight) * this.preferences[this.reading ? 'readLineSpacing' : 'editLineSpacing']));
     root.dataset.appearance = this.preferences.appearance === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : this.preferences.appearance;
@@ -1551,6 +1847,7 @@ export class EditorApplication {
   }
   setReading(enabled: boolean): void {
     if (enabled === this.reading || this.composing() || enabled && (this.closing || !this.active || this.active.unsupported || this.pasteJob)) return;
+    this.hideEditOptions(); dismissContextMenu();
     cancelAnimationFrame(this.centerFrame); this.centerFrame = 0;
     this.copyHighlight.clear();
     this.imageControls.select();
@@ -1640,16 +1937,17 @@ export class EditorApplication {
     if (position !== this.readingPosition) { this.readingPosition = position; this.renderOutline(); }
   }
   private pin(item: EditorDocument): void { if (!item.unsupported && !item.closeLocked && item.preview) { item.preview = false; this.renderChrome(); } }
-  private openWorkspaceFile(entry: WorkspaceEntry, generation: string, pin: boolean): void {
+  private openWorkspaceFile(entry: WorkspaceEntry, generation: string, pin: boolean, created = false): void {
     if (this.closing || this.composing()) return;
     const requestID = newID(), current = this.active;
     this.latestOpenRequest = requestID; this.openRequests.clear();
-    this.openRequests.set(requestID, { replaceID: replaceablePreview(current, this.composing()) ? current!.id : undefined, pin });
+    this.openRequests.set(requestID, { replaceID: !created && replaceablePreview(current, this.composing()) ? current!.id : undefined, pin, created });
     this.post('openWorkspaceEntry', { entryID: entry.id, generation, requestID });
   }
   private finishWorkspaceOpen(request: string, id: string): void {
     if (!request) return;
     const plan = this.openRequests.get(request); this.openRequests.delete(request);
+    if (!id && plan?.created) this.setNotice(t('文件已创建，但未能打开。请从文件树重新打开。', 'The file was created but could not be opened. Open it from the file tree.'));
     const next = this.documents.get(id); if (next && plan?.pin) this.pin(next);
     const old = plan?.replaceID && this.documents.get(plan.replaceID);
     if (id && old && old.id !== id && replaceablePreview(old, this.composing())) this.retirePreview(old);
@@ -1667,7 +1965,7 @@ export class EditorApplication {
       if (result.permitted === true) this.remove(item); else { item.closeLocked = false; this.lock(item); } this.renderChrome();
     });
   }
-  private setSourceEditing(enabled: boolean): boolean {
+  private setSourceEditing(enabled: boolean, restoreFocus = true): boolean {
     if (this.reading || !this.active || this.active.unsupported || this.active.textFile || this.composing() || this.closing) return false;
     if (enabled === this.sourceEditing) return true;
     this.copyHighlight.clear();
@@ -1678,7 +1976,7 @@ export class EditorApplication {
     this.sourceEditing = enabled;
     for (const item of this.documents.values()) this.edit(item.id, { effects: [sourceModeEffect.of(enabled), item.sourceStyles.reconfigure(enabled && !item.textFile ? markdownSourceHighlighting : [])] });
     this.applyLayout(); this.renderChrome();
-    if (this.view && (enabled || !focusTableSelection(this.view))) this.view.focus();
+    if (restoreFocus && this.view && (enabled || !focusTableSelection(this.view))) this.view.focus();
     return true;
   }
   private moveOutline(side: 'left' | 'right', animate: boolean): void {

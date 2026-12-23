@@ -31,6 +31,11 @@ public struct BridgeGate {
         case "workspaceMetadata": fields = ["entryIDs", "generation", "requestID"]
         case "workspaceRoute": fields = ["documentID", "generation", "requestID", "showAll", "reveal"]
         case "openWorkspaceEntry": fields = ["entryID", "generation", "requestID"]
+        case "workspaceCreate": fields = ["folderID", "generation", "requestID", "name"]
+        case "workspaceOperation": fields = ["entryID", "generation", "requestID", "action", "name"]
+        case "tabOperation": fields = ["documentID", "requestID", "action", "name"]
+        case "gitOpen": fields = []
+        case "gitOperation": fields = ["requestID", "operation", "remote", "reference", "expected", "message", "paths"]
         case "openRecent": fields = ["entryID"]
         case "removeRecent": fields = ["entryIDs"]
         case "rememberPosition": fields = ["documentID", "mode", "line", "fraction"]
@@ -44,10 +49,13 @@ public struct BridgeGate {
         case "openLink": fields = ["documentID", "href", "requestID"]
         case "state": fields = ["documentID", "revision", "dirty", "pending"]
         case "activeDocument": fields = ["documentID"]
+        case "refreshDocument": fields = ["documentID", "requestID", "revision", "discard"]
+        case "keepExternal": fields = ["documentID"]
         case "save": fields = ["documentID", "requestID", "revision", "snapshot"]
         case "closeDocument": fields = ["documentID", "requestID", "revision"]
         case "closeAllResult": fields = ["requestID", "permitted", "documents"]
         case "paste": fields = ["documentID", "requestID", "revision", "anchor", "head"]
+        case "dropImages": fields = ["documentID", "requestID", "revision", "anchor", "head"]
         case "resolvePaste": fields = ["documentID", "requestID", "action"]
         case "beginCopy": fields = ["documentID", "requestID"]
         case "abortCopy": fields = ["documentID", "ticket"]
@@ -84,6 +92,7 @@ public struct BridgeGate {
         }
         if kind == "state", !(boolean(object["dirty"]) && boolean(object["pending"])) { throw BridgeFailure.malformed }
         if kind == "readingMode", !boolean(object["enabled"]) { throw BridgeFailure.malformed }
+        if kind == "refreshDocument", !boolean(object["discard"]) { throw BridgeFailure.malformed }
         if kind == "copyFragment" {
             guard boolean(object["raw"]), let markdown = object["markdown"] as? String, markdown.utf8.count <= 8 * 1_048_576,
                   let snapshot = object["snapshot"] as? [String: Any], Set(snapshot.keys) == ["html", "resources", "imageBindings"],
@@ -116,6 +125,17 @@ public struct BridgeGate {
             guard let id = object[name] as? String, UUID(uuidString: id) != nil else { throw BridgeFailure.malformed }
         }
         if kind == "workspaceChildren", !boolean(object["showAll"]) { throw BridgeFailure.malformed }
+        if ["workspaceCreate", "workspaceOperation", "tabOperation"].contains(kind) {
+            guard let name = object["name"] as? String, name.utf8.count <= 255,
+                  name.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeFailure.malformed }
+            if kind == "workspaceCreate" {
+                guard !name.isEmpty else { throw BridgeFailure.malformed }
+            } else {
+                guard let action = object["action"] as? String,
+                      ["reveal", "copyFile", "relative", "absolute", "rename", "trash"].contains(action) || kind == "workspaceOperation" && action == "paste",
+                      (action == "rename") == !name.isEmpty else { throw BridgeFailure.malformed }
+            }
+        }
         if kind == "workspaceRoute", !(boolean(object["showAll"]) && boolean(object["reveal"])) { throw BridgeFailure.malformed }
         if kind == "workspaceMetadata" {
             guard let ids = object["entryIDs"] as? [String], ids.count <= 4096, ids.allSatisfy({ UUID(uuidString: $0) != nil }) else { throw BridgeFailure.malformed }
@@ -130,6 +150,16 @@ public struct BridgeGate {
         if kind == "openLink" {
             guard let href = object["href"] as? String, !href.isEmpty, href.utf16.count <= 8192,
                   href.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeFailure.malformed }
+        }
+        if kind == "gitOperation" {
+            guard let operation = object["operation"] as? String,
+                  ["refresh", "fetch", "pull", "push", "stage", "unstage", "commit", "switch", "abort", "clone", "init"].contains(operation),
+                  let remote = object["remote"] as? String, remote.utf8.count <= 256,
+                  let reference = object["reference"] as? String, reference.utf8.count <= 4096,
+                  let expected = object["expected"] as? String, expected.utf8.count <= 4096,
+                  let message = object["message"] as? String, message.utf8.count <= 100_000,
+                  let paths = object["paths"] as? [String], paths.count <= 4096,
+                  paths.allSatisfy({ $0.utf8.count <= 4096 }) else { throw BridgeFailure.malformed }
         }
         if kind == "closeAllResult" {
             guard boolean(object["permitted"]), let items = object["documents"] as? [[String: Any]], items.count <= 1_000,

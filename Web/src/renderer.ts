@@ -1,15 +1,26 @@
 import MarkdownIt from 'markdown-it';
 import { annotateSourceMaps, boundaryAttribute, mappedText, projectSource, sourceMeta, type SyntaxBranch } from './source-projection';
-import { installSelectedGFM } from './gfm-extensions';
+import { installSelectedGFM, gfmAutolinkDestination } from './gfm-extensions';
 import { safeLink } from './links';
 import { t } from './localization';
 import { highlightCode } from './code-highlighting';
 import { imageLabel } from './image-syntax';
+import { sanitizeHTML } from './html-policy';
 import { listBullet } from './list-bullets';
 export { validateDiagram } from './diagrams';
 
 export const markdown = new MarkdownIt('commonmark', { html: false, typographer: false });
 installSelectedGFM(markdown);
+markdown.options.html = true;
+markdown.renderer.rules.html_inline = (tokens, index) => {
+  const source = tokens[index].content, safe = sanitizeHTML(source, true);
+  return safe === undefined ? markdown.utils.escapeHtml(source) : `<span class="safe-html-inline">${safe}</span>`;
+};
+markdown.renderer.rules.html_block = (tokens, index) => {
+  const source = tokens[index].content, safe = sanitizeHTML(source, false);
+  return safe === undefined ? `<pre class="unsafe-html-source">${markdown.utils.escapeHtml(source)}</pre>\n`
+    : `<section class="safe-html-block">${safe}</section>\n`;
+};
 // HTML stays disabled. Comments are opaque escaped text, not executable markup or Markdown.
 markdown.inline.ruler.before('text', 'markfine-comment', (state, silent) => {
   if (!state.src.startsWith('<!--', state.pos)) return false;
@@ -286,4 +297,9 @@ export function linkTarget(source: string, context: ReferenceContext = emptyRefe
   const token = tokens.flatMap(token => token.children ?? []).find(token => token.type === 'link_open');
   const href = token?.attrGet('href');
   return typeof href === 'string' && safeLink(href) ? href : null;
+}
+/** The Lezer URL ranges used by the renderer and the editor have the same target rules. */
+export function automaticLinkTarget(source: string): string | null {
+  const href = markdown.normalizeLink(gfmAutolinkDestination(source));
+  return safeLink(href) ? href : null;
 }

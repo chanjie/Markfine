@@ -8,7 +8,7 @@ public final class ApplicationSettings {
     public static let defaultPageTheme = "white"
     private let defaults: UserDefaults
     public static let initial: [String: Any] = [
-        "shortcutHints": true, "focusMode": true, "lineNumbers": false, "showAllFiles": false, "showWorkspaceRecents": false, "recentLimit": 20,
+        "shortcutHints": true, "focusMode": true, "focusEffect": "classic", "focusStrength": 50, "lineNumbers": false, "showAllFiles": false, "showWorkspaceRecents": false, "recentLimit": 20,
         "language": "system", "timeZone": "local", "fontChinese": "PingFangSC-Regular", "fontEnglish": "PingFangSC-Regular",
         "appearance": "system", "editTheme": defaultPageTheme, "readTheme": defaultPageTheme, "outlineSide": "left", "filesSide": "left", "outlineWidth": 220.0,
         "leftToolsPinned": false, "rightToolsPinned": false,
@@ -31,7 +31,7 @@ public final class ApplicationSettings {
     public var english: Bool { values["locale"] as? String == "en" }
     /// Kept outside the Web preference allowlist; only native UI can opt in to requests.
     public var automaticUpdateChecks: Bool {
-        get { nativeBoolean(Self.automaticUpdateKey) }
+        get { nativeBoolean(Self.automaticUpdateKey, fallback: true) }
         set { defaults.set(newValue, forKey: Self.automaticUpdateKey) }
     }
     // Like update checks, these opt-ins are not writable through setPreference.
@@ -101,6 +101,7 @@ public final class ApplicationSettings {
         case "shortcutHints", "focusMode", "lineNumbers", "showAllFiles", "showWorkspaceRecents", "leftToolsPinned", "rightToolsPinned":
             guard let number = value as? NSNumber else { return false }; return CFGetTypeID(number) == CFBooleanGetTypeID()
         case "language": return ["system", "zh-Hans", "en"].contains(value as? String ?? "")
+        case "focusEffect": return ["classic", "frosted"].contains(value as? String ?? "")
         case "timeZone": return ["local", "UTC"].contains(value as? String ?? "")
         case "appearance": return ["system", "light", "dark"].contains(value as? String ?? "")
         case "outlineSide", "filesSide": return ["left", "right"].contains(value as? String ?? "")
@@ -108,9 +109,10 @@ public final class ApplicationSettings {
         case "fontChinese", "fontEnglish":
             guard let name = value as? String else { return false }
             return !name.isEmpty && name.utf16.count <= 128 && name.rangeOfCharacter(from: .controlCharacters) == nil
-        case "recentLimit":
+        case "recentLimit", "focusStrength":
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
-            return number.doubleValue.isFinite && number.doubleValue.rounded() == number.doubleValue && (0...1000).contains(number.intValue)
+            let maximum = key == "focusStrength" ? 100 : 1000
+            return number.doubleValue.isFinite && number.doubleValue.rounded() == number.doubleValue && (0...maximum).contains(number.intValue)
         case "outlineWidth", "leftWidth", "rightWidth", "editZoom", "readZoom", "editLineSpacing", "readLineSpacing":
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
             let range: ClosedRange<Double> = ["outlineWidth", "leftWidth", "rightWidth"].contains(key) ? 180...360 : key.hasSuffix("LineSpacing") ? 0.75...2.5 : 0.5...2

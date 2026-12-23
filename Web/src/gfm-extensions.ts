@@ -2,6 +2,10 @@ import type { MarkdownIt } from 'markdown-it';
 import { editorMarkdownLanguage } from './editor-language';
 import { t } from './localization';
 
+export function gfmAutolinkDestination(label: string): string {
+  return label.startsWith('www.') ? `http://${label}` : /^(?:https?:\/\/|mailto:|xmpp:)/.test(label) ? label : `mailto:${label}`;
+}
+
 /** Candidate adapter: share the declared GFM lexer instead of accepting the libraries' differing defaults. */
 export function installSelectedGFM(md: MarkdownIt): void {
   md.enable(['table', 'strikethrough']);
@@ -60,7 +64,7 @@ export function installSelectedGFM(md: MarkdownIt): void {
           };
           for (const range of ranges) {
             const label = token.content.slice(range.from, range.to);
-            const destination = label.startsWith('www.') ? `http://${label}` : /^(?:https?:\/\/|mailto:|xmpp:)/.test(label) ? label : `mailto:${label}`;
+            const destination = gfmAutolinkDestination(label);
             const href = md.normalizeLink(destination);
             if (!md.validateLink(href)) continue;
             text(token.content.slice(cursor, range.from));

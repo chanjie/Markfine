@@ -40,6 +40,14 @@ export class SaveMachine {
     if ((text === this.current || text.eq(this.current)) && lineEndings === this.currentLineEndings) return;
     this.current = text; this.currentLineEndings = lineEndings; this.revision++; this.changed();
   }
+  reloaded(text: Text, endings: string, encoding: string, separator: string): void {
+    if (this.pending) throw new Error('Cannot reload during a pending save');
+    this.current = this.baseline = text;
+    this.currentLineEndings = this.savedLineEndings = endings;
+    this.encoding = encoding; this.lineSeparator = separator;
+    this.queued = false; this.error = ''; this.state = 'loaded';
+    this.revision++; this.changed();
+  }
   requestSave(): void {
     if (this.pending) { this.queued = true; this.changed(); return; }
     const requestID = this.makeID(), text = this.current, revision = this.revision;
