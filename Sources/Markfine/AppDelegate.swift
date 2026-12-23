@@ -205,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updates.didCheck = { [weak self] result, manual in self?.updateCheckFinished(result, manual: manual) }
         updates.start()
+        if settings.automaticUpdateChecks && updates.claimPermissionRequest() {
+            Task { await notifications.prepare() }
+        }
     }
 
     private func configureWindow() {
@@ -515,6 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
         case .current:
+            setAvailableRelease(nil)
             if manual { queueUpdateStatus(result, manual: true) }
         case .failed:
             if manual { queueUpdateStatus(result, manual: true) }
@@ -799,7 +803,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     } else {
                         let address = try GitAddress(remote)
                         guard GitAddress.validName(reference) else { throw GitFailure.invalidAddress }
-                        let destination = parent.appendingPathComponent(reference)
+                        let destinationParent: URL
+                        if let window, window.attachedSheet == nil {
+                            let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+                            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+                                panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+                            }
+                            guard response == .OK, let selected = panel.url else { throw GitFailure.cancelled }
+                            destinationParent = selected.standardizedFileURL
+                        } else { destinationParent = parent }
+                        let destination = destinationParent.appendingPathComponent(reference)
                         guard !FileManager.default.fileExists(atPath: destination.path) else { throw GitFailure.destinationExists }
                         let client = try GitClient.detected()
                         _ = try await client.run(["clone", address.value, destination.path], in: parent, network: true, timeout: 300).checked()
@@ -1102,7 +1115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard beginFileOperation(id) else {
             receipt["error"] = settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish."); emit(receipt); return
         }
-        defer { activeFileOperation = nil; emit(receipt) }
+        defer { activeFileOperation = nil; fileRequests.remove(id); emit(receipt) }
         do {
             let entry = try await workspace.createMarkdown(command["folderID"] as! String, generation: generation, name: command["name"] as! String)
             receipt["entry"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry))
@@ -1181,7 +1194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func fileOperation(_ command: [String: Any], fromWorkspace: Bool) async {
         let operation = command["requestID"] as! String, action = command["action"] as! String
         guard beginFileOperation(operation) else { notice(settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish.")); return }
-        defer { activeFileOperation = nil; workspaceMutationExecuting = false }
+        defer { activeFileOperation = nil; fileRequests.remove(operation); workspaceMutationExecuting = false }
         do {
             let scope: WorkspaceOperation?
             let item: FileOperationItem

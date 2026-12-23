@@ -99,7 +99,10 @@ public actor GitRepository {
     }
     public func history(limit: Int = 10) async throws -> [GitCommit] {
         guard (0...100).contains(limit) else { throw GitFailure.invalidReference }
-        return line(try await output(["log", "-n", "\(limit)", "--format=%H\t%s"], limit: 2 * 1024 * 1024)).compactMap {
+        let raw: GitOutput
+        do { raw = try await output(["log", "-n", "\(limit)", "--format=%H\t%s"], limit: 2 * 1024 * 1024) }
+        catch GitFailure.command { return [] }
+        return line(raw).compactMap {
             let parts = $0.split(separator: "\t", maxSplits: 1).map(String.init)
             return parts.count == 2 ? GitCommit(id: parts[0], subject: parts[1]) : nil
         }

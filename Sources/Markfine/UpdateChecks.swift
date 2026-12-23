@@ -152,12 +152,11 @@ final class UpdateChecks {
     func beginReminder(_ release: PublishedRelease) -> Bool {
         if let last = defaults.string(forKey: Self.notifiedKey).flatMap(ReleaseVersion.init),
            release.version <= last { return false }
-        return notifying.insert(release.version.number).inserted
+        guard notifying.insert(release.version.number).inserted else { return false }
+        defaults.set(release.version.number, forKey: Self.notifiedKey)
+        return true
     }
-    func finishReminder(_ release: PublishedRelease, sent: Bool) {
+    func finishReminder(_ release: PublishedRelease, sent _: Bool) {
         notifying.remove(release.version.number)
-        if sent, defaults.string(forKey: Self.notifiedKey).flatMap(ReleaseVersion.init).map({ release.version > $0 }) ?? true {
-            defaults.set(release.version.number, forKey: Self.notifiedKey)
-        }
     }
 }
