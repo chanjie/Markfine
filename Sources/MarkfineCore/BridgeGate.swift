@@ -35,7 +35,7 @@ public struct BridgeGate {
         case "workspaceOperation": fields = ["entryID", "generation", "requestID", "action", "name"]
         case "tabOperation": fields = ["documentID", "requestID", "action", "name"]
         case "gitOpen": fields = []
-        case "gitOperation": fields = ["requestID", "operation", "remote", "reference", "expected", "message", "paths"]
+        case "gitOperation": fields = ["requestID", "operation", "remote", "reference", "expected", "message", "paths", "kind"]
         case "openRecent": fields = ["entryID"]
         case "removeRecent": fields = ["entryIDs"]
         case "rememberPosition": fields = ["documentID", "mode", "line", "fraction"]
@@ -158,6 +158,7 @@ public struct BridgeGate {
                   let reference = object["reference"] as? String, reference.utf8.count <= 4096,
                   let expected = object["expected"] as? String, expected.utf8.count <= 4096,
                   let message = object["message"] as? String, message.utf8.count <= 100_000,
+                  let kind = object["kind"] as? String, ["branch", "tag", "commit", ""].contains(kind),
                   let paths = object["paths"] as? [String], paths.count <= 4096,
                   paths.allSatisfy({ $0.utf8.count <= 4096 }) else { throw BridgeFailure.malformed }
         }

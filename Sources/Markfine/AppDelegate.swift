@@ -785,7 +785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func gitOperation(_ command: [String: Any]) {
         guard gitOperationTask == nil else { notice(settings.text("Git 操作正在进行。", "A Git operation is already running.")); return }
         let operation = command["operation"] as! String, remote = command["remote"] as! String
-        let reference = command["reference"] as! String, expected = command["expected"] as! String
+        let reference = command["reference"] as! String, expected = command["expected"] as! String, kind = command["kind"] as! String
         let message = command["message"] as! String, paths = command["paths"] as! [String], request = command["requestID"] as! String
         if ["pull", "switch", "commit"].contains(operation), documents.values.contains(where: { states[$0.id]?.dirty == true }) {
             notice(settings.text("请先处理未保存的文档。Git 操作已停止。", "Finish unsaved documents before this Git operation.")); return
@@ -806,6 +806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         let destinationParent: URL
                         if let window, window.attachedSheet == nil {
                             let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+                            panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
                             let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
                                 panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
                             }
@@ -840,7 +841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 case "stage": try await repository.stage(paths, expectedGeneration: generation)
                 case "unstage": try await repository.unstage(paths, expectedGeneration: generation)
                 case "commit": try await repository.commit(message: message, expectedGeneration: generation)
-                case "switch": try await repository.switchReference(reference, kind: "branch", expectedCommit: expected)
+                case "switch": try await repository.switchReference(reference, kind: kind.isEmpty ? "branch" : kind, expectedCommit: expected, allowDetached: kind != "branch")
                 case "abort": try await repository.abortMergeOrRebase()
                 default: throw GitFailure.invalidReference
                 }

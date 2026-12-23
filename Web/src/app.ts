@@ -1608,8 +1608,8 @@ export class EditorApplication {
     byID('git-status-label').textContent = name; button.title = `${name}\n${this.git.root ?? ''}`;
   }
   private openGitPanel(): void { const dialog = byID<HTMLDialogElement>('git-dialog'); if (!dialog.open) dialog.showModal(); this.renderGitPanel(); }
-  private gitCommand(operation: string, values: Partial<{ remote: string; reference: string; expected: string; message: string; paths: string[] }> = {}): void {
-    this.post('gitOperation', { requestID: newID(), operation, remote: values.remote ?? '', reference: values.reference ?? this.git?.branch ?? '', expected: values.expected ?? this.git?.commit ?? '', message: values.message ?? '', paths: values.paths ?? [] });
+  private gitCommand(operation: string, values: Partial<{ remote: string; reference: string; expected: string; message: string; paths: string[]; kind: string }> = {}): void {
+    this.post('gitOperation', { requestID: newID(), operation, remote: values.remote ?? '', reference: values.reference ?? this.git?.branch ?? '', expected: values.expected ?? this.git?.commit ?? '', message: values.message ?? '', paths: values.paths ?? [], kind: values.kind ?? '' });
   }
   private renderGitPanel(): void {
     const panel = byID('git-panel'); panel.replaceChildren();
@@ -1644,7 +1644,22 @@ export class EditorApplication {
     const message = document.createElement('input'); message.placeholder = t('提交说明', 'Commit message'); message.style.flex = '1'; const commit = document.createElement('button'); commit.textContent = t('提交', 'Commit'); commit.onclick = () => this.gitCommand('commit', { message: message.value }); actions.append(message, commit); main.append(actions);
   }
   private renderGitHistory(main: HTMLElement): void { const list = document.createElement('div'); list.className = 'git-file-list'; for (const commit of this.git?.history ?? []) { const row = document.createElement('button'); row.className = 'git-file'; row.textContent = `${commit.id.slice(0, 10)} · ${commit.subject}`; list.append(row); } main.append(list); }
-  private renderGitRefs(main: HTMLElement): void { const list = document.createElement('div'); list.className = 'git-file-list'; for (const ref of this.git?.references ?? []) { const row = document.createElement('button'); row.className = 'git-file'; row.textContent = `${ref.kind === 'tag' ? 'Tag' : ref.remote ? 'Remote' : 'Branch'} · ${ref.name} · ${ref.commit.slice(0, 8)}`; row.onclick = () => { if (ref.kind === 'branch' && ref.local) this.gitCommand('switch', { reference: ref.name, expected: ref.commit }); }; list.append(row); } const fetch = document.createElement('button'); fetch.textContent = t('Fetch 全部远端', 'Fetch All Remotes'); fetch.onclick = () => this.gitCommand('fetch', { remote: '*' }); main.append(list, fetch); }
+  private renderGitRefs(main: HTMLElement): void {
+    const list = document.createElement('div'); list.className = 'git-file-list';
+    for (const ref of this.git?.references ?? []) {
+      const row = document.createElement('button'); row.className = 'git-file';
+      row.textContent = `${ref.kind === 'tag' ? 'Tag' : ref.remote ? 'Remote' : 'Branch'} · ${ref.name} · ${ref.commit.slice(0, 8)}`;
+      row.onclick = () => { if (ref.local) this.gitCommand('switch', { reference: ref.name, expected: ref.commit, kind: ref.kind }); }; list.append(row);
+    }
+    for (const remote of this.git?.remotes ?? []) {
+      const group = document.createElement('div'); group.className = 'git-panel-actions';
+      const name = document.createElement('strong'); name.textContent = remote.name; group.append(name);
+      const fetch = document.createElement('button'); fetch.textContent = 'Fetch'; fetch.onclick = () => this.gitCommand('fetch', { remote: remote.name }); group.append(fetch);
+      const pull = document.createElement('button'); pull.textContent = 'Pull'; pull.disabled = !this.git?.branch; pull.onclick = () => this.gitCommand('pull', { remote: remote.name, reference: this.git?.branch ?? '', kind: 'branch' }); group.append(pull);
+      const push = document.createElement('button'); push.textContent = 'Push'; push.disabled = !this.git?.branch || !this.git?.commit; push.onclick = () => this.gitCommand('push', { remote: remote.name, reference: this.git?.branch ?? '', expected: this.git?.commit ?? '', kind: 'branch' }); group.append(push); main.append(group);
+    }
+    const fetch = document.createElement('button'); fetch.textContent = t('Fetch 全部远端', 'Fetch All Remotes'); fetch.onclick = () => this.gitCommand('fetch', { remote: '*' }); main.append(list, fetch);
+  }
   private renderModeControls(item: EditorDocument | undefined): void {
     const available = !!item && !item.unsupported, mode = byID<HTMLButtonElement>('toggle-reading');
     mode.hidden = !available;
