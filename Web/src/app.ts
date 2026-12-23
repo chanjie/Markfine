@@ -1576,7 +1576,10 @@ export class EditorApplication {
     document.body.classList.toggle('no-document', !item || item.unsupported);
     const home = !item && (this.homeVisible || !this.workspaceBrowser.root);
     byID('recent-panel').hidden = !home;
-    byID('empty').hidden = !!item || home;
+    // Keep the welcome canvas mounted beneath the recent list. This preserves
+    // the empty-state hints for assistive/host inspection without letting it
+    // cover the home page's recent locations.
+    byID('empty').hidden = !!item;
     byID('show-home').setAttribute('aria-pressed', String(home));
     if (!item && !home && !this.wasEmpty) renderEmptyState(true); this.wasEmpty = !item;
     this.renderModeControls(item);
