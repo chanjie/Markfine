@@ -13,7 +13,9 @@ export const markdown = new MarkdownIt('commonmark', { html: false, typographer:
 installSelectedGFM(markdown);
 markdown.options.html = true;
 markdown.renderer.rules.html_inline = (tokens, index) => {
-  const source = tokens[index].content, safe = sanitizeHTML(source, true);
+  const source = tokens[index].content;
+  if (/^<input(?:\s+(?:checked="")?)?\s+disabled=""\s+type="checkbox"\s+class="task-marker"\s+aria-label="[^"]*">\s*$/.test(source)) return source;
+  const safe = sanitizeHTML(source, true);
   return safe === undefined ? markdown.utils.escapeHtml(source) : `<span class="safe-html-inline">${safe}</span>`;
 };
 markdown.renderer.rules.html_block = (tokens, index) => {
@@ -29,7 +31,7 @@ markdown.inline.ruler.before('text', 'markfine-comment', (state, silent) => {
   state.pos = to; return true;
 });
 markdown.renderer.rules.markfine_comment = (tokens, index) => `<span class="markdown-comment">${mappedText(markdown.utils.escapeHtml(tokens[index].content), tokens[index].meta)}</span>`;
-markdown.block.ruler.before('paragraph', 'markfine-comment-block', (state, start, end, silent) => {
+markdown.block.ruler.before('html_block', 'markfine-comment-block', (state, start, end, silent) => {
   const from = state.bMarks[start] + state.tShift[start];
   if (state.sCount[start] - state.blkIndent >= 4 || !state.src.startsWith('<!--', from)) return false;
   const limit = end < state.bMarks.length ? state.bMarks[end] : state.src.length;

@@ -3,6 +3,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
 import { emptyReferences, linkTarget, automaticLinkTarget, type ReferenceContext } from './renderer';
+import { sanitizeHTML } from './html-policy';
 
 /** Resolve a modifier-click in source mode without adding presentation decorations. */
 export function sourceLinkTarget(state: EditorState, position: number, context: ReferenceContext = emptyReferences): string | null {
@@ -35,6 +36,13 @@ export function inlineDecorations(state: EditorState, tree: Tree, from: number, 
   tree.iterate({ from, to, enter(ref) {
     const node = ref.node, name = node.name;
     if (['FencedCode', 'CodeBlock', 'Image'].includes(name) || name === 'Table' && !inTables) return false;
+    if (name === 'HTMLTag') {
+      const source = state.sliceDoc(node.from, node.to);
+      if (sanitizeHTML(source, true) !== undefined &&
+          !state.selection.ranges.some(range => range.from < node.to && range.to > node.from))
+        mark(node.from, node.to, 'safe-html-source-hidden');
+      return false;
+    }
     const inline: Record<string, string> = { StrongEmphasis: 'live-strong', Emphasis: 'live-emphasis', Strikethrough: 'live-strike', InlineCode: 'live-inline-code' };
     if (inline[name]) mark(node.from, node.to, inline[name]);
     if (['EmphasisMark', 'StrikethroughMark', 'CodeMark'].includes(name)) {

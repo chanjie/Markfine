@@ -348,6 +348,15 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
       }
       result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(node.from, node.to), node.from, focusClass(node.from, node.to)), block: true }).range(node.from, node.to)); return false;
     }
+    if (name === 'HTMLBlock' && !raw) {
+      const source = state.sliceDoc(node.from, node.to);
+      if (renderBlock(source, documentID, index.context).includes('safe-html-block')) {
+        const widget = new BlockWidget(source, node.from, documentID, index.context, hydrate, focusClass(node.from, node.to));
+        if (position >= node.from && position <= node.to) result.push(Decoration.widget({ widget, block: true, side: 1 }).range(node.to));
+        else { result.push(Decoration.replace({ widget, block: true }).range(node.from, node.to)); return false; }
+      }
+      return false;
+    }
     if (name === 'Image') return false;
     const heading = /^(?:ATXHeading|SetextHeading)([1-6])$/.exec(name);
     if (heading) {
