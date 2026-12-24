@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state';
 import { editorMarkdownLanguage } from './editor-language';
 import type { OutlineHeading } from './outline';
-import { markdown, linkTarget, type ReferenceContext } from './renderer';
+import { markdown, linkTarget, htmlImageSources, type ReferenceContext } from './renderer';
 import { referenceIndex } from './reference-context';
 
 export interface SourceRange { from: number; to: number }
@@ -53,7 +53,8 @@ export function copyMarkdown(state: EditorState, range: SourceRange): string {
   if(definitions.length)result+='\n\n'+definitions.join('\n');return result;
 }
 export function imageSources(source:string):string[]{
-  const result:string[]=[];for(const token of markdown.parse(source,{}))for(const child of token.children??[])if(child.type==='image'){const src=child.attrGet('src');if(src)result.push(String(src));}
+  const tokens = markdown.parse(source, {}), result = htmlImageSources(tokens);
+  for(const token of tokens)for(const child of token.children??[])if(child.type==='image'){const src=child.attrGet('src');if(src)result.push(String(src));}
   return [...new Set(result)];
 }
 export function inlinePlainText(source: string, context?: ReferenceContext): string {

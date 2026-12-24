@@ -3,6 +3,7 @@ import { t, formatTimestamp } from './localization';
 import { fileIcon, fileKind } from './file-icons';
 import { contextMenu } from './context-menu';
 import { markdownFilename, renameMarkdownDialog } from './file-operations';
+import type { GitFile } from './git-ui';
 export interface WorkspaceEntry { id: string; name: string; directory: boolean; markdown: boolean; modified?: number }
 interface WorkspaceRoute { entryID: string; branches: { folderID: string; entries: WorkspaceEntry[] }[] }
 export class WorkspaceBrowser {
@@ -23,6 +24,10 @@ export class WorkspaceBrowser {
   private revealVersion = 0;
   private rows = new Map<string, HTMLElement>();
   private parents = new Map<string, string>();
+  private rowPaths = new Map<string, string>();
+  private workspacePath = '';
+  private gitRoot?: string;
+  private gitChanges = new Map<string, GitFile>();
   private locale = '';
   private rendering = false;
   private creation?: { folder: string; generation: string; row: HTMLElement; input: HTMLInputElement; hint: HTMLElement; request?: string };
@@ -47,6 +52,7 @@ export class WorkspaceBrowser {
     if (message.kind === 'workspaceRefresh') { this.refresh(); return true; }
     if (message.kind === 'workspace') {
       const value = message.workspace as { generation: string; viewID?: string; root: WorkspaceEntry };
+      this.workspacePath = typeof message.workspacePath === 'string' ? message.workspacePath : '';
       this.viewID = value.viewID ?? value.root.id;
       if (value.generation === this.generation) { this.requestRoute(this.routeRequest?.reveal === true); return true; }
       this.creation = undefined;
@@ -82,6 +88,27 @@ export class WorkspaceBrowser {
     this.pending.delete(id); this.children.set(id, message.entries as WorkspaceEntry[]); this.render();
     if (message.error) document.getElementById('files-message')!.textContent = String(message.error);
     return true;
+  }
+  setGitChanges(root: string | undefined, changes: GitFile[]): void {
+    this.gitRoot = root;
+    this.gitChanges = new Map(changes.map(file => [file.path, file]));
+    for (const [id, row] of this.rows) this.badge(row, this.rowPaths.get(id) ?? '');
+  }
+  private badge(row: HTMLElement, path: string): void {
+    const prefix = this.gitRoot === '/' ? '/' : `${this.gitRoot}/`;
+    const fullPath = `${this.workspacePath === '/' ? '' : this.workspacePath}/${path}`;
+    const file = this.gitRoot && this.workspacePath && fullPath.startsWith(prefix)
+      ? this.gitChanges.get(fullPath.slice(prefix.length)) : undefined;
+    let mark = row.querySelector<HTMLElement>('.file-git-badge');
+    if (!file) { mark?.remove(); return; }
+    if (!mark) {
+      mark = document.createElement('span'); mark.className = 'file-git-badge';
+      row.firstElementChild?.append(mark);
+    }
+    mark.textContent = file.conflict ? '!' : file.worktree !== '.' ? file.worktree : file.index;
+    mark.title = file.conflict ? t('Git 冲突', 'Git Conflict') : file.index === '?' ? t('Git 未跟踪', 'Git Untracked') :
+      `${t('Git 暂存区／工作区：', 'Git index / worktree: ')}${file.index} / ${file.worktree}`;
+    mark.classList.toggle('conflict', file.conflict);
   }
   setActiveDocument(documentID: string, path: string, savedAt?: number): void {
     if (this.documentID === documentID && this.documentPath === path && this.savedAt === savedAt) return;
@@ -251,17 +278,18 @@ export class WorkspaceBrowser {
     const tree = document.getElementById('file-tree')!, job = this.creation;
     const focused = job?.input === document.activeElement, start = job?.input.selectionStart, end = job?.input.selectionEnd;
     this.rendering = true;
-    tree.replaceChildren(); this.rows.clear(); this.parents.clear();
+    tree.replaceChildren(); this.rows.clear(); this.parents.clear(); this.rowPaths.clear();
     if (!this.root) { this.rendering = false; return; }
     document.getElementById('workspace-name')!.textContent = this.root.name;
     document.getElementById('files-message')!.textContent = '';
-    const append = (items: WorkspaceEntry[], parent: HTMLElement, depth: number, folder: string) => {
+    const append = (items: WorkspaceEntry[], parent: HTMLElement, depth: number, folder: string, prefix: string) => {
       if (job?.folder === folder) { job.row.style.paddingLeft = `${12 + depth * 14}px`; parent.append(job.row); }
       for (const entry of items) {
-        const row = document.createElement('div'); row.setAttribute('role', 'treeitem'); row.dataset.entryId = entry.id;
+        const path = prefix + entry.name, row = document.createElement('div'); row.setAttribute('role', 'treeitem'); row.dataset.entryId = entry.id;
         this.parents.set(entry.id, folder);
         if (!entry.directory) {
           this.rows.set(entry.id, row);
+          this.rowPaths.set(entry.id, path);
           row.setAttribute('aria-selected', String(entry.id === this.selectedID));
         }
         const button = document.createElement('button'); button.className = 'file-tree-row'; button.style.paddingLeft = `${12 + depth * 14}px`; button.title = entry.name;
@@ -270,6 +298,7 @@ export class WorkspaceBrowser {
         const time = document.createElement('time'); time.className = 'file-modified';
         this.setTime(time, entry.modified);
         title.append(name, time); button.append(disclosure, fileIcon(fileKind(entry.name, entry.directory)), title); row.append(button); parent.append(row);
+        if (!entry.directory) this.badge(row, path);
         button.onclick = event => {
           if (entry.directory) { if (this.expanded.has(entry.id)) this.expanded.delete(entry.id); else { this.expanded.add(entry.id); if (!this.children.has(entry.id)) this.load(entry.id); } this.render(); }
           else if (event.detail < 2) this.open(entry, this.generation, false);
@@ -278,11 +307,11 @@ export class WorkspaceBrowser {
         button.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); this.menu(event.clientX, event.clientY, entry); };
         if (entry.directory) {
           row.setAttribute('aria-expanded', String(this.expanded.has(entry.id)));
-          if (this.expanded.has(entry.id)) { const group = document.createElement('div'); group.setAttribute('role', 'group'); row.append(group); append(this.children.get(entry.id) ?? [], group, depth + 1, entry.id); }
+          if (this.expanded.has(entry.id)) { const group = document.createElement('div'); group.setAttribute('role', 'group'); row.append(group); append(this.children.get(entry.id) ?? [], group, depth + 1, entry.id, path + '/'); }
         }
       }
     };
-    const list = this.children.get(this.root.id); append(list ?? [], tree, 0, this.root.id);
+    const list = this.children.get(this.root.id); append(list ?? [], tree, 0, this.root.id, '');
     if (list?.length === 0 && !job) document.getElementById('files-message')!.textContent = t('没有可显示的文件', 'No matching files');
     this.rendering = false;
     if (job && focused && job.row.isConnected && !job.request) { job.input.focus({ preventScroll: true }); job.input.setSelectionRange(start ?? 0, end ?? 0); }

@@ -163,7 +163,8 @@ class TableController {
   rows: TableRow[] = []; views: EditorView[] = []; syncing = false;
   private source = ''; private from = 0; private dismissContext?: () => void; private dialog?: HTMLDialogElement;
   private selection?: {r1:number;c1:number;r2:number;c2:number}; private drag?:{r:number;c:number}; private lastCell?:{r:number;c:number}; private selectionEvents=new AbortController();
-  constructor(readonly parent: EditorView, readonly element: HTMLElement, source: string, from: number) {
+  constructor(readonly parent: EditorView, readonly element: HTMLElement, source: string, from: number,
+              readonly html?: Parameters<typeof cellInlinePresentation>[0]) {
     element.addEventListener('focusin', () => element.classList.add('table-active'));
     element.addEventListener('focusout', () => queueMicrotask(() => {
       const head = this.parent.state.selection.main.head;
@@ -257,7 +258,7 @@ class TableController {
         for (const cell of row.cells) {
           const td = document.createElement(row.header ? 'th' : 'td'); td.dataset.row = String(rows.indexOf(row)); td.dataset.column = String(row.cells.indexOf(cell)); tr.append(td);
           const index = this.views.length;
-          const view = new EditorView({ parent: td, state: EditorState.create({ doc: cell.text, extensions: [editorMarkdown(), cellInlinePresentation(), EditorView.lineWrapping, pairedPunctuation(), editorCaret(), contextSelectionFilter,
+          const view = new EditorView({ parent: td, state: EditorState.create({ doc: cell.text, extensions: [editorMarkdown(), cellInlinePresentation(this.html), EditorView.lineWrapping, pairedPunctuation(), editorCaret(), contextSelectionFilter,
             EditorView.editorAttributes.of({ class: 'table-cell-editor' }), EditorView.contentAttributes.of({ 'aria-label': row.header ? t('表头单元格', 'Table header cell') : t('表格单元格', 'Table cell') }),
             EditorState.transactionFilter.of(transaction => transaction.docChanged && (this.parent.state.readOnly || /[\r\n]/.test(transaction.newDoc.toString())) ? [] : transaction),
               keymap.of([{ key: 'Tab', run: () => this.move(index, 1) }, { key: 'Shift-Tab', run: () => this.move(index, -1) },
@@ -430,12 +431,12 @@ class TableController {
 }
 export class TableWidget extends WidgetType {
   private readonly locale = t('zh', 'en');
-  constructor(readonly source: string, readonly from: number, readonly focusClass: string) { super(); }
+  constructor(readonly source: string, readonly from: number, readonly focusClass: string, readonly html?: Parameters<typeof cellInlinePresentation>[0]) { super(); }
   eq(other: TableWidget) { return this.source === other.source && this.from === other.from && this.focusClass === other.focusClass && this.locale === other.locale; }
   toDOM(view: EditorView) {
     const element = document.createElement('section'); element.className = 'live-table ' + this.focusClass; element.dataset.focusClass = this.focusClass;
     element.dataset.line = String(view.state.doc.lineAt(this.from).number); element.classList.add('source-line-number');
-    controllers.set(element, new TableController(view, element, this.source, this.from)); return element;
+    controllers.set(element, new TableController(view, element, this.source, this.from, this.html)); return element;
   }
   updateDOM(element: HTMLElement) {
     if (element.dataset.focusClass) element.classList.remove(element.dataset.focusClass);

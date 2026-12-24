@@ -192,7 +192,8 @@ function matchGroup(tokens: readonly MappingToken[], group: ProjectionGroup): { 
     return segments;
   }
   for (const token of tokens) {
-    if (token.type === 'text' || token.type === 'code_inline' || token.type === 'code_block' || token.type === 'fence' || token.type === 'markfine_comment' || token.type === 'markfine_comment_block') {
+    if (token.type === 'text' || token.type === 'code_inline' || token.type === 'code_block' || token.type === 'fence' ||
+        token.type === 'markfine_comment' || token.type === 'markfine_comment_block' || token.type === 'html_inline') {
       const segments = consume(token.content);
       if (segments === null) return null;
       if (segments.length) annotations.push({ token, meta: { spikeSegments: segments } });
@@ -203,7 +204,7 @@ function matchGroup(tokens: readonly MappingToken[], group: ProjectionGroup): { 
       if (!piece || piece.kind !== 'image' || pieceOffset) return null;
       annotations.push({ token, meta: { spikeBoundary: [piece.from, piece.to] } });
       pieceIndex++;
-    } else if (token.type !== 'html_inline' && !token.type.endsWith('_open') && !token.type.endsWith('_close')) return null;
+    } else if (token.type !== 'markfine_task' && !token.type.endsWith('_open') && !token.type.endsWith('_close')) return null;
   }
   return pieceIndex === group.pieces.length && pieceOffset === 0 ? annotations : null;
 }

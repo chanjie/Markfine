@@ -100,15 +100,12 @@ public actor ImageStore {
         }
     }
 
-    public func setURL(_ id: String, url: URL, parentIdentity: FileIdentity? = nil) throws {
+    public func setURL(_ id: String, url: URL, parentIdentity: FileIdentity?) throws {
         guard var document = documents[id] else { throw ImageStoreFailure.denied }
+        let directory = try Self.documentDirectory(url, parentIdentity: parentIdentity)
         if let previous = document.url {
-            // Re-saving an already registered file must not renew or
-            // re-derive its directory authorization. The original binding is
-            // the authority and has already been descriptor-verified.
-            guard previous == url else { throw ImageStoreFailure.denied }
+            guard previous == url, document.directory == directory else { throw ImageStoreFailure.denied }
         } else {
-            let directory = try Self.documentDirectory(url, parentIdentity: parentIdentity)
             document.url = url; document.directory = directory
             documents[id] = document
         }

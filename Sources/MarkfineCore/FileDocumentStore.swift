@@ -307,7 +307,7 @@ public actor FileDocumentStore {
                 if let original, self.records.values.contains(where: { $0.id != record.id && $0.baseline?.file == original.stamp.file }) {
                     throw FileStoreFailure.targetAlreadyOpen
                 }
-                return try self.write(record.encoding.encode(request.snapshot), to: url, directory: directory, original: original)
+                return try Self.write(record.encoding.encode(request.snapshot), to: url, directory: directory, original: original)
             }
             record.url = url
             record.baseline = stamp
@@ -344,7 +344,7 @@ public actor FileDocumentStore {
         for id in ids { records.removeValue(forKey: id) }
     }
 
-    private func write(_ data: Data, to url: URL, directory: PinnedDirectory, original: ReadFile?) throws -> DiskStamp {
+    static func write(_ data: Data, to url: URL, directory: PinnedDirectory, original: ReadFile?) throws -> DiskStamp {
         if original != nil, faccessat(directory.fd.value, url.lastPathComponent, W_OK, 0) != 0 {
             throw FileStoreFailure.posix(operation: "writable", code: errno)
         }
@@ -450,7 +450,7 @@ final class OwnedFD {
     deinit { Darwin.close(value) }
 }
 
-fileprivate struct DiskStamp: Equatable, Sendable {
+struct DiskStamp: Equatable, Sendable {
     let file: FileIdentity
     let parent: FileIdentity
     let size: Int64
@@ -505,7 +505,7 @@ fileprivate struct DiskStamp: Equatable, Sendable {
     }
 }
 
-fileprivate struct FileMetadata: Equatable, Sendable {
+struct FileMetadata: Equatable, Sendable {
     let attributes: [String: String]
     let lastUsed: Data?
     let acl: String
@@ -580,7 +580,7 @@ struct PinnedDirectory {
     }
 }
 
-private struct ReadFile {
+struct ReadFile {
     let fd: OwnedFD
     let data: Data
     let stamp: DiskStamp

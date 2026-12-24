@@ -5,9 +5,10 @@ import Foundation
 @MainActor public final class LocationOpenQueue {
     private var tail: Task<Void, Never>?
     public init() {}
-    public func perform(_ operation: @escaping @MainActor () async -> Void) async {
+    public func perform<Result: Sendable>(_ operation: @escaping @MainActor () async -> Result) async -> Result {
         let previous = tail
-        let current = Task { @MainActor in await previous?.value; await operation() }
-        tail = current; await current.value
+        let current = Task { @MainActor in await previous?.value; return await operation() }
+        tail = Task { _ = await current.value }
+        return await current.value
     }
 }

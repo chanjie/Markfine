@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKScriptMessageHandler, GitWindowHost {
     private let resources: EditorResources
     private let sessionID = UUID().uuidString
     private let capability = UUID().uuidString + UUID().uuidString
@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let documentWatcher = DocumentWatcher()
     private var externalChecking: Set<String> = []
     private var externalRescan: Set<String> = []
+    private var externalAfterOutput: Set<String> = []
     private var reloading: Set<String> = []
     private var keptExternal: Set<String> = []
     private var externalNotices: [String: String] = [:]
@@ -84,10 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var temporaryImageAccess: [String: TemporaryImageAccess] = [:]
     private var imageRevisions: [String: String] = [:]
     private var activeImageRoot: WorkspaceImageRoot?
-    private var gitRepository: GitRepository?
-    private var gitRepositoryFingerprint = ""
-    private var gitOperationTask: Task<Void, Never>?
-    private var gitStateGeneration = ""
+    private lazy var git = GitController(host: self, settings: settings)
+    private var gitDocumentLock: (operation: String, ids: Set<String>)?
+    private var showingHome = true
     private var homeRevision = UUID()
     private var priorImageSettings = (local: false, remote: false)
     private var pendingExportLocationNotice = false
@@ -205,9 +205,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updates.didCheck = { [weak self] result, manual in self?.updateCheckFinished(result, manual: manual) }
         updates.start()
-        if settings.automaticUpdateChecks && updates.claimPermissionRequest() {
-            Task { await notifications.prepare() }
-        }
     }
 
     private func configureWindow() {
@@ -267,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidBecomeActive(_ notification: Notification) {
         updates.refresh()
+        if ready { git.refresh() }
         showPendingUpdateStatus()
         refreshDocumentWatches()
         checkExternalDocuments(Set(documents.keys))
@@ -274,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationWillTerminate(_ notification: Notification) {
         updates.stop()
+        git.stop()
         documentWatcher.stop()
         if let quitShortcutMonitor { NSEvent.removeMonitor(quitShortcutMonitor) }
         quitShortcutMonitor = nil
@@ -518,8 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
         case .current:
-            setAvailableRelease(nil)
-            if manual { queueUpdateStatus(result, manual: true) }
+            if manual { queueUpdateStatus(availableRelease.map(UpdateChecks.Result.available) ?? result, manual: true) }
         case .failed:
             if manual { queueUpdateStatus(result, manual: true) }
         }
@@ -668,18 +666,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let scheme = target.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
     }
-    private func confirmSwitchRepository(_ destination: URL) async -> Bool {
-        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
-        let alert = NSAlert()
-        alert.messageText = settings.text("是否切换到新仓库？", "Switch to the new repository?")
-        alert.informativeText = settings.text("已克隆至：\(destination.path)\n当前打开的标签会保留。", "Cloned to: \(destination.path)\nCurrently open tabs will be kept.")
-        alert.addButton(withTitle: settings.text("留在当前页面", "Stay Here"))
-        alert.addButton(withTitle: settings.text("切换", "Switch")).keyEquivalent = ""
-        let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
-            alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-        }
-        return response == .alertSecondButtonReturn
-    }
     private func linkFailureMessage(_ error: Error) -> String {
         switch error as? ExternalLinkFailure {
         case .missing: return settings.text("无法打开链接：文件不存在。", "Cannot open link: the file does not exist.")
@@ -709,6 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         _ = try await deliver(["kind": "initialize", "build": info, "preferences": preferences])
         _ = try await deliver(["kind": "imageStorage", "value": imageStorage.editorInfo])
         sendRecentLocations()
+        git.initialize()
         let urls = pendingURLs; pendingURLs.removeAll()
         for url in urls { await openLocation(url) }
         initialLoadFinished = true
@@ -743,119 +730,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func refreshDocumentWatches() { documentWatcher.update(Array(documents.values)) }
 
-    private func detectGit() {
-        guard let start = activeImageRoot?.root ?? activeDocumentID.flatMap({ documents[$0]?.url?.deletingLastPathComponent() }) else {
-            gitRepository = nil; gitRepositoryFingerprint = ""; emit(["kind": "gitState", "available": false]); return
-        }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let client = try GitClient.detected()
-                let raw = try await client.run(["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], in: start, timeout: 8, limit: 32 * 1024).checked()
-                let lines = raw.text.split(whereSeparator: \.isNewline).map(String.init)
-                guard lines.count >= 3 else { throw GitFailure.notRepository }
-                let root = URL(fileURLWithPath: lines[0]).standardizedFileURL
-                let gitDir = URL(fileURLWithPath: lines[1], relativeTo: root).standardizedFileURL
-                let common = URL(fileURLWithPath: lines[2], relativeTo: root).standardizedFileURL
-                let identity = GitRepositoryIdentity(worktree: start, root: root, common: common, gitDir: gitDir)
-                guard identity.fingerprint != self.gitRepositoryFingerprint else { await self.refreshGit(); return }
-                self.gitRepositoryFingerprint = identity.fingerprint
-                self.gitRepository = GitRepository(identity: identity, git: client)
-                await self.refreshGit()
-            } catch {
-                self.gitRepository = nil; self.gitRepositoryFingerprint = ""
-                self.emit(["kind": "gitState", "available": false, "error": self.fileError(error)])
-            }
-        }
+    private func updateGitContext() {
+        let url = activeDocumentID.flatMap { documents[$0]?.url ?? unsupportedFiles[$0] }
+        let start = showingHome ? nil : activeImageRoot?.root ?? url?.deletingLastPathComponent()
+        git.context(start: start, document: showingHome ? nil : url)
     }
-    private func refreshGit() async {
-        guard let repository = gitRepository else { emit(["kind": "gitState", "available": false]); return }
-        do {
-            let status = try await repository.status(), refs = try await repository.references(), history = try await repository.history()
-            gitStateGeneration = await repository.currentGeneration()
-            emit(["kind": "gitState", "available": true, "root": status.identity.root.path,
-                  "branch": status.head.branch ?? "", "tag": status.head.tag ?? "", "commit": status.head.commit ?? "",
-                  "detached": status.head.detached, "empty": status.empty,
-                  "changes": status.changes.map { ["path": $0.path, "status": $0.status, "staged": $0.staged, "conflict": $0.conflict] },
-                  "remotes": status.remotes.map { ["name": $0.name, "url": $0.url] },
-                  "references": refs.map { ["name": $0.name, "kind": $0.kind, "commit": $0.commit ?? "", "remote": $0.remote ?? "", "local": $0.local] },
-                  "history": history.map { ["id": $0.id, "subject": $0.subject] }, "generation": gitStateGeneration])
-        } catch { emit(["kind": "gitState", "available": false, "error": fileError(error)]) }
+    var gitWindow: NSWindow? { window }
+    var gitScratch: URL? { ruleRoot }
+    func sendGit(_ fields: [String: Any]) { emit(fields) }
+    func openClonedFolder(_ url: URL) async throws {
+        guard await openLocation(url, clonedFolder: true) else { throw GitFailure.stale }
     }
-    private func gitOperation(_ command: [String: Any]) {
-        guard gitOperationTask == nil else { notice(settings.text("Git 操作正在进行。", "A Git operation is already running.")); return }
-        let operation = command["operation"] as! String, remote = command["remote"] as! String
-        let reference = command["reference"] as! String, expected = command["expected"] as! String, kind = command["kind"] as! String
-        let message = command["message"] as! String, paths = command["paths"] as! [String], request = command["requestID"] as! String
-        if ["pull", "switch", "commit"].contains(operation), documents.values.contains(where: { states[$0.id]?.dirty == true }) {
-            notice(settings.text("请先处理未保存的文档。Git 操作已停止。", "Finish unsaved documents before this Git operation.")); return
-        }
-        if operation == "clone" || operation == "init" {
-            gitOperationTask = Task { @MainActor [weak self] in
-                guard let self else { return }; defer { self.gitOperationTask = nil }
-                do {
-                    let parent = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-                    if operation == "init" {
-                        guard let target = self.activeImageRoot?.root ?? self.activeDocumentID.flatMap({ self.documents[$0]?.url?.deletingLastPathComponent() }) else { throw GitFailure.invalidReference }
-                        let client = try GitClient.detected()
-                        _ = try await client.run(["init", "--initial-branch=main", target.path], in: parent, network: false, timeout: 30).checked()
-                        self.notice(self.settings.text("已初始化 Git 仓库。", "Git repository initialized."), autoDismiss: true)
-                    } else {
-                        let address = try GitAddress(remote)
-                        guard GitAddress.validName(reference) else { throw GitFailure.invalidAddress }
-                        let destinationParent: URL
-                        if let window, window.attachedSheet == nil {
-                            let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
-                            panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-                            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
-                                panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-                            }
-                            guard response == .OK, let selected = panel.url else { throw GitFailure.cancelled }
-                            destinationParent = selected.standardizedFileURL
-                        } else { destinationParent = parent }
-                        let destination = destinationParent.appendingPathComponent(reference)
-                        guard !FileManager.default.fileExists(atPath: destination.path) else { throw GitFailure.destinationExists }
-                        let client = try GitClient.detected()
-                        _ = try await client.run(["clone", address.value, destination.path], in: parent, network: true, timeout: 300).checked()
-                        let answer = await self.confirmSwitchRepository(destination)
-                        if answer { await self.openLocation(destination) }
-                        else { self.notice(self.settings.text("已克隆至：", "Cloned to: ") + destination.path, autoDismiss: true) }
-                    }
-                    self.detectGit(); self.emit(["kind": "gitOperationReceipt", "requestID": command["requestID"]!, "outcome": "success"])
-                } catch {
-                    self.emit(["kind": "gitOperationReceipt", "requestID": command["requestID"]!, "outcome": "failure", "error": self.fileError(error)])
+    func lockGitDocuments(_ root: URL, paths: Set<String>?, operation: String) async throws {
+        guard gitDocumentLock == nil, activeFileOperation == nil, saving.isEmpty else { throw FileStoreFailure.targetAlreadyOpen }
+        let folder = try FileOperationItem(root)
+        let ids: Set<String>
+        if let paths {
+            // Check named files and any open aliases before an index or file write.
+            let prefix = root.path == "/" ? "/" : root.path + "/"
+            let names = Set(paths.map { prefix + $0 })
+            var matches = Set(documents.values.filter { $0.url.map { names.contains($0.path) } == true }.map(\.id))
+            for path in names {
+                if let item = try? FileOperationItem(URL(fileURLWithPath: path)), !item.directory {
+                    matches.formUnion(affectedDocuments(item))
                 }
             }
-            return
+            ids = matches
+        } else {
+            ids = affectedDocuments(folder)
         }
-        guard let repository = gitRepository else { notice(settings.text("当前没有可用仓库。", "No Git repository is available.")); return }
-        let generation = gitStateGeneration
-        gitOperationTask = Task { @MainActor [weak self] in
-            guard let self else { return }; defer { self.gitOperationTask = nil }
-            do {
-                switch operation {
-                case "refresh": break
-                case "fetch": _ = try await repository.fetch(remote: remote.isEmpty ? nil : remote, all: remote == "*")
-                case "pull": try await repository.pull(remote: remote, expectedBranch: reference)
-                case "push": try await repository.push(remote: remote, branch: reference, expectedCommit: expected)
-                case "stage": try await repository.stage(paths, expectedGeneration: generation)
-                case "unstage": try await repository.unstage(paths, expectedGeneration: generation)
-                case "commit": try await repository.commit(message: message, expectedGeneration: generation)
-                case "switch": try await repository.switchReference(reference, kind: kind.isEmpty ? "branch" : kind, expectedCommit: expected, allowDetached: kind != "branch")
-                case "abort": try await repository.abortMergeOrRebase()
-                default: throw GitFailure.invalidReference
-                }
-                emit(["kind": "gitOperationReceipt", "requestID": request, "outcome": "success"]); await refreshGit(); emit(["kind": "workspaceRefresh"])
-            } catch {
-                emit(["kind": "gitOperationReceipt", "requestID": request, "outcome": "failure", "error": fileError(error)]); await refreshGit()
-            }
-        }
+        gitDocumentLock = (operation, ids)
+        do { try await acquireFileLocks(ids, operation: operation) }
+        catch { gitDocumentLock = nil; throw error }
+    }
+    func unlockGitDocuments(_ operation: String) {
+        guard let lock = gitDocumentLock, lock.operation == operation else { return }
+        gitDocumentLock = nil
+        releaseFileLocks(lock.ids, operation: operation)
+        emit(["kind": "workspaceRefresh"])
     }
 
     private func checkExternalDocuments(_ ids: Set<String>) {
         let ordered = ids.sorted { a, b in
-            if a == activeDocumentID { return true }
-            if b == activeDocumentID { return false }
+            if (a == activeDocumentID) != (b == activeDocumentID) { return a == activeDocumentID }
             return a < b
         }
         Task { @MainActor [weak self] in
@@ -879,7 +796,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defer {
             externalChecking.remove(id)
             if externalRescan.remove(id) != nil { checkExternalDocuments([id]) }
-            refreshDocumentWatches()
         }
         var revision: Int? = expectedRevision ?? states[id]?.revision
         if !manual && (saving.contains(id) || fileOperationLocks.contains(id) || reloading.contains(id)) { return }
@@ -891,10 +807,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard documents[id] == metadata, closeRequest == nil, let state = states[id] else { return }
             if !manual { revision = state.revision }
             let changed = settings.text("检测到外部变更。磁盘版本与当前文档存在差异。", "External changes detected. The on-disk version differs from this document.")
+            if !candidate.contentChanged && !manual && !saving.contains(id) && !fileOperationLocks.contains(id) {
+                documents[id] = try await store.acceptExternal(candidate)
+                if !keptExternal.contains(id) { externalNotice(id, "") }
+                return
+            }
             let busy = saving.contains(id) || copying.contains(id) || fileOperationLocks.contains(id) ||
                 reloading.contains(id) || pasteTask?.documentID == id || outputController.busy || savingDiagram || state.pending
             guard !busy, revision == state.revision, !state.dirty || manual && discard,
                   manual || !keptExternal.contains(id) else {
+                if !state.dirty && !keptExternal.contains(id) && (outputController.busy || savingDiagram) { externalAfterOutput.insert(id) }
                 externalNotice(id, changed); return
             }
             reloading.insert(id)
@@ -913,6 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 emit(["kind": "workspaceRefresh"])
             } else {
                 externalNotice(id, changed)
+                if states[id]?.revision != state.revision, states[id]?.dirty == false { externalRescan.insert(id) }
             }
         } catch {
             guard documents[id] == metadata else { return }
@@ -927,7 +850,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try await register(store.create()) } catch { fail("newDocumentFailure", error) }
     }
     private func openDocument(_ url: URL) async {
-        guard closeRequest == nil else { notice(settings.text("请先完成当前关闭操作", "Finish the current close operation first")); return }
+        guard closeRequest == nil, gitDocumentLock == nil else { notice(settings.text("请先完成当前文件操作", "Finish the current file operation first")); return }
         opening += 1; defer { opening -= 1 }
         do { try await register(store.open(url)) } catch { record("documentOpenFailure", error); notice(settings.text("无法打开文档：", "Cannot open document: ") + l(String(describing: error))) }
     }
@@ -994,19 +917,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if missing, let entry = recentIDs.first(where: { $0.value == url }) { payload["entryID"] = entry.key }
         emit(payload)
     }
-    private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false, expectedLink: OpenLinkDestination? = nil) async {
-        guard closeRequest == nil, !workspaceMutationExecuting else {
+    @discardableResult private func openLocation(_ url: URL, preview: Bool = false, requestID: String = "", workspaceEntry: (id: String, generation: String, identity: FileIdentity)? = nil, fragment: String? = nil, fromRecent: Bool = false, expectedLink: OpenLinkDestination? = nil, clonedFolder: Bool = false) async -> Bool {
+        guard closeRequest == nil, !workspaceMutationExecuting, gitDocumentLock == nil else {
             if !requestID.isEmpty { emit(["kind": "openFailed", "openRequestID": requestID]) }
-            notice(settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish.")); return
+            notice(settings.text("请等待当前文件操作完成。", "Wait for the current file operation to finish.")); return false
         }
         let intendedHome = homeRevision
         opening += 1; defer { opening -= 1 }
-        await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome, expectedLink: expectedLink) }
+        return await locationOpenQueue.perform { await self.performOpenLocation(url, preview: preview, requestID: requestID, workspaceEntry: workspaceEntry, fragment: fragment, fromRecent: fromRecent, intendedHome: intendedHome, expectedLink: expectedLink, clonedFolder: clonedFolder) }
     }
-    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool, intendedHome: UUID, expectedLink: OpenLinkDestination?) async {
-        guard closeRequest == nil else { return }
+    private func performOpenLocation(_ url: URL, preview: Bool, requestID: String, workspaceEntry: (id: String, generation: String, identity: FileIdentity)?, fragment: String?, fromRecent: Bool, intendedHome: UUID, expectedLink: OpenLinkDestination?, clonedFolder: Bool) async -> Bool {
+        guard closeRequest == nil else { return false }
         do {
-            if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+            if !requestID.isEmpty && latestWorkspaceRequest != requestID { return false }
             guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost", url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { throw FileStoreFailure.invalidURL }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isPackageKey])
             if values.isDirectory == true && values.isPackage != true {
@@ -1018,12 +941,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if activeImageRoot?.identity != root?.identity || activeImageRoot?.root != root?.root {
                     activeImageRoot = root; refreshImagePolicies()
                 }
-                detectGit()
                 let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
                 recent.note(URL(fileURLWithPath: url.path, isDirectory: true)); updateRecentMenu()
-                _ = try await deliver(["kind": "workspace", "workspace": value, "showFolder": intendedHome == homeRevision]); return
+                let showFolder = intendedHome == homeRevision
+                if showFolder { showingHome = false; if clonedFolder { activeDocumentID = nil; updateWindowTitle() } }
+                _ = try await deliver(["kind": "workspace", "workspace": value, "workspacePath": root?.root.path ?? "",
+                                       "showFolder": showFolder, "focusFolder": showFolder && clonedFolder])
+                updateGitContext()
+                return showFolder
             }
-            guard values.isRegularFile == true, values.isPackage != true else { throw WorkspaceFailure.unavailable }
+            guard !clonedFolder, values.isRegularFile == true, values.isPackage != true else { throw WorkspaceFailure.unavailable }
             do {
                 let loaded = try await store.open(url, expectedIdentity: workspaceEntry?.identity, expectedLink: expectedLink, reportUnsupported: true)
                 if let entry = workspaceEntry {
@@ -1033,30 +960,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     } catch { if loaded.markdown != nil { try? await store.closeDocument(loaded.document.id) }; throw error }
                 }
                 if !requestID.isEmpty && (latestWorkspaceRequest != requestID || loaded.document.url?.path != url.standardizedFileURL.resolvingSymlinksInPath().path) {
-                    if loaded.markdown != nil { try? await store.closeDocument(loaded.document.id) }; return
+                    if loaded.markdown != nil { try? await store.closeDocument(loaded.document.id) }; return false
                 }
                 try await register(loaded, preview: preview, openRequestID: requestID, fragment: fragment)
             } catch let unsupported as UnsupportedTextFile {
-                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return false }
                 let existing = unsupportedFiles.first { $0.value == unsupported.url }?.key
                 let id = existing ?? UUID().uuidString
                 if let entry = workspaceEntry {
                     try await workspace.verifyFile(entry.id, generation: entry.generation, identity: entry.identity)
                 }
                 guard ExternalLink.matchesFile(unsupported.url, identity: unsupported.identity) else { throw WorkspaceFailure.stale }
-                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+                if !requestID.isEmpty && latestWorkspaceRequest != requestID { return false }
                 unsupportedIdentities[id] = unsupported.identity
                 unsupportedFiles[id] = unsupported.url; states[id] = (0, false, false)
                 if existing != nil { _ = try await deliver(["kind": "activate", "documentID": id, "openRequestID": requestID]) }
                 else { _ = try await deliver(["kind": "load", "documentID": id, "title": unsupported.url.lastPathComponent, "path": unsupported.url.path, "markdown": "", "unsupported": true, "preview": true, "openRequestID": requestID]) }
             }
             recent.note(url, fromWorkspace: workspaceEntry != nil); updateRecentMenu()
+            return true
         } catch {
             record("locationOpenFailure", error)
-            if fromRecent { recentOpenFailure(url); return }
-            if !requestID.isEmpty && latestWorkspaceRequest != requestID { return }
+            if fromRecent { recentOpenFailure(url); return false }
+            if !requestID.isEmpty && latestWorkspaceRequest != requestID { return false }
             if !requestID.isEmpty { emit(["kind": "openFailed", "openRequestID": requestID]) }
             notice(expectedLink != nil ? linkFailureMessage(error) : settings.text("无法打开文件或文件夹：", "Cannot open file or folder: ") + l(String(describing: error)))
+            return false
         }
     }
     private func workspaceChildren(_ command: [String: Any]) async {
@@ -1107,7 +1036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return l(String(describing: error))
     }
     private func beginFileOperation(_ id: String) -> Bool {
-        guard activeFileOperation == nil, closeRequest == nil, fileRequests.insert(id).inserted else { return false }
+        guard activeFileOperation == nil, gitDocumentLock == nil, closeRequest == nil, fileRequests.insert(id).inserted else { return false }
         activeFileOperation = id; return true
     }
     private func workspaceCreate(_ command: [String: Any]) async {
@@ -1246,7 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard let url = metadata.url else { throw FileOperationFailure.changed }
                     renamed = url; documents[id] = metadata
                     guard try await deliver(["kind": "fileRenamed", "documentID": id, "operationID": operation, "title": metadata.title, "path": url.path]) as? Bool == true else { throw FileOperationFailure.changed }
-                    refreshDocumentWatches(); updateWindowTitle()
+                    refreshDocumentWatches(); updateWindowTitle(); updateGitContext()
                     try await images.renameDocument(id, from: item.url, to: url, parentIdentity: metadata.parentIdentity)
                     refreshImagePolicies(id)
                 } else if let scope { renamed = try await workspace.rename(scope, name: name).url }
@@ -1351,7 +1280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func save(_ command: [String: Any]) async {
         let id = command["documentID"] as! String, requestID = command["requestID"] as! String, revision = command["revision"] as! Int
         var receipt: [String: Any] = ["kind": "saveReceipt", "documentID": id, "requestID": requestID, "revision": revision, "outcome": "failure"]
-        guard let metadata = documents[id], !saving.contains(id), pasteTask?.documentID != id, !copying.contains(id),
+        guard let metadata = documents[id], gitDocumentLock == nil || metadata.url != nil,
+              !saving.contains(id), pasteTask?.documentID != id, !copying.contains(id),
               !reloading.contains(id), !fileOperationLocks.contains(id) else {
             receipt["error"] = settings.text("该文档有未完成的文件/图片操作", "This document has an unfinished file or image operation"); emit(receipt); return
         }
@@ -1393,7 +1323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
                 catch { record("imageContextFailure", error); receipt["error"] = settings.text("正文已保存，但图片预览上下文未更新：", "Document saved, but the image preview context could not be updated: ") + l(String(describing: error)) }
             }
-            updateWindowTitle()
+            updateWindowTitle(); updateGitContext()
         } catch {
             record("documentSaveFailure", error)
             if (error as? PreviewImageFailure) == .directoryChanged {
@@ -1677,7 +1607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         updateWindowTitle()
     }
     private func requestCloseAll(terminating: Bool) {
-        guard ready, opening == 0, activeFileOperation == nil, saving.isEmpty, reloading.isEmpty, fileOperationLocks.isEmpty, pasteTask == nil, copying.isEmpty, !outputController.busy, !savingDiagram else { notice(settings.text("请先等待文件、保存、图片或导出任务完成，再关闭/退出", "Wait for file, save, image or output tasks before closing / quitting")); return }
+        guard ready, opening == 0, !git.busy, activeFileOperation == nil, saving.isEmpty, reloading.isEmpty, fileOperationLocks.isEmpty, pasteTask == nil, copying.isEmpty, !outputController.busy, !savingDiagram else { notice(settings.text("请先等待文件、Git、保存、图片或导出任务完成，再关闭／退出。", "Wait for file, Git, save, image or output tasks before closing or quitting.")); return }
         if let current = closeRequest { if terminating { closeRequest = (current.id, true) }; return }
         let request = UUID().uuidString; closeRequest = (request, terminating)
         emit(["kind": "hostCommand", "action": "closeAll", "requestID": request])
@@ -1750,7 +1680,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "new": Task { @MainActor in await createDocument() }
             case "open": Task { @MainActor in await chooseOpen() }
             case "openRecent": if let url = recentIDs[command["entryID"] as! String] { openRecent(url) }
-            case "home": latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID(); activeDocumentID = nil; gitRepository = nil; gitRepositoryFingerprint = ""; emit(["kind": "gitState", "available": false]); updateWindowTitle()
+            case "home", "folderPage":
+                latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID()
+                showingHome = command["kind"] as? String == "home" || activeImageRoot == nil
+                activeDocumentID = nil; updateWindowTitle(); updateGitContext()
             case "removeRecent":
                 let ids = command["entryIDs"] as! [String]
                 guard ids.allSatisfy({ recentIDs[$0] != nil }) else { throw BridgeFailure.unauthorized }
@@ -1767,8 +1700,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "workspaceCreate": Task { @MainActor in await workspaceCreate(command) }
             case "workspaceOperation": Task { @MainActor in await fileOperation(command, fromWorkspace: true) }
             case "tabOperation": Task { @MainActor in await fileOperation(command, fromWorkspace: false) }
-            case "gitOpen": detectGit()
-            case "gitOperation": gitOperation(command)
+            case "gitProbe": git.refresh()
+            case "gitRetain": git.retain(command["contextID"] as! String, keep: command["retain"] as! Bool)
+            case "gitCancel": git.cancel(command["requestID"] as! String)
+            case "gitCommand":
+                if closeRequest == nil { git.handle(command) }
+                else { emit(["kind": "gitReceipt", "requestID": command["requestID"]!, "ok": false,
+                             "error": settings.text("请先完成关闭操作。", "Finish closing first.")]) }
             case "workspaceRoute": Task { @MainActor in await workspaceRoute(command) }
             case "workspaceMetadata": Task { @MainActor in
                 var dates: [String: Double] = [:]
@@ -1825,13 +1763,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 guard revision >= (states[id]?.revision ?? 0) else { throw BridgeFailure.malformed }
                 states[id] = (revision, command["dirty"] as! Bool, command["pending"] as! Bool)
                 updateWindowTitle()
-                detectGit()
             case "activeDocument":
                 activeDocumentID = command["documentID"] as? String
+                showingHome = false
                 if let linkSource = latestLinkSourceID, linkSource != activeDocumentID {
                     latestWorkspaceRequest = nil; latestLinkSourceID = nil
                 }
-                updateWindowTitle()
+                updateWindowTitle(); updateGitContext()
                 if let id = activeDocumentID { checkExternalDocuments([id]) }
             case "closeDocument": Task { @MainActor in await closeDocument(command) }
             case "closeAllResult": Task { @MainActor in await finishCloseAll(command) }
@@ -1877,6 +1815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func exportDocument(_ command: [String: Any]) async {
         let id = command["documentID"] as! String
         guard let window, let metadata = documents[id], closeRequest == nil, pasteTask?.documentID != id, !outputController.busy, !savingDiagram else { return }
+        defer { recheckDocumentsAfterOutput() }
         do {
             let mode = command["mode"] as! String
             let result = try await outputController.perform(window: window, documentURL: metadata.url, title: metadata.url == nil ? l("未命名") : metadata.title, printing: command["printing"] as! Bool, lineHeight: settings.lineHeight(reading: mode == "read", source: mode == "source"), confirmed: { await self.notifications.prepare() }, snapshot: {
@@ -1896,6 +1835,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             notice(settings.text("导出／打印未完成：请检查排版参数、字体、图片或输出位置。", "Export / Print did not finish. Check layout options, fonts, images or the output location.") + " " + String(describing: error))
             if command["printing"] as? Bool == false { await notifications.send(success: false, name: metadata.title, english: settings.english) }
         }
+    }
+    private func recheckDocumentsAfterOutput() {
+        guard !outputController.busy, !savingDiagram, !externalAfterOutput.isEmpty else { return }
+        let affected = externalAfterOutput
+        externalAfterOutput.removeAll()
+        checkExternalDocuments(affected)
     }
     private func diagramResources(_ command: [String: Any]) async {
         let id = command["documentID"] as! String
@@ -1925,7 +1870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let window, window.attachedSheet == nil, let document = documents[id], document.isMarkdown,
               activeDocumentID == id, closeRequest == nil, !savingDiagram, !outputController.busy,
               !diagramSaveRequests.contains(request) else { return }
-        savingDiagram = true; defer { savingDiagram = false }
+        savingDiagram = true; defer { savingDiagram = false; recheckDocumentsAfterOutput() }
         diagramSaveRequests.append(request); if diagramSaveRequests.count > 128 { diagramSaveRequests.removeFirst() }
         do {
             let encoded = command["png"] as! String

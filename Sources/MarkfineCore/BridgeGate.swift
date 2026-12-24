@@ -25,7 +25,7 @@ public struct BridgeGate {
         let common: Set<String> = ["protocolVersion", "sessionID", "capability", "kind"]
         let fields: Set<String>
         switch kind {
-        case "ready", "new", "open", "loadMermaid", "closeEmptyWindow", "clearRecent", "home", "openImageSettings": fields = []
+        case "ready", "new", "open", "loadMermaid", "closeEmptyWindow", "clearRecent", "home", "folderPage", "openImageSettings": fields = []
         case "loadImages": fields = ["documentID", "scope", "sources"]
         case "workspaceChildren": fields = ["folderID", "generation", "showAll", "requestID"]
         case "workspaceMetadata": fields = ["entryIDs", "generation", "requestID"]
@@ -34,8 +34,28 @@ public struct BridgeGate {
         case "workspaceCreate": fields = ["folderID", "generation", "requestID", "name"]
         case "workspaceOperation": fields = ["entryID", "generation", "requestID", "action", "name"]
         case "tabOperation": fields = ["documentID", "requestID", "action", "name"]
-        case "gitOpen": fields = []
-        case "gitOperation": fields = ["requestID", "operation", "remote", "reference", "expected", "message", "paths", "kind"]
+        case "gitProbe": fields = []
+        case "gitRetain": fields = ["contextID", "retain"]
+        case "gitCancel": fields = ["requestID"]
+        case "gitCommand":
+            let common: Set<String> = ["requestID", "contextID", "action"]
+            switch object["action"] as? String {
+            case "chooseClient", "chooseParent", "init", "reveal": fields = common
+            case "clonePreview": fields = common.union(["address", "name", "parentID"])
+            case "clone", "openClone", "sync": fields = common.union(["targetID"])
+            case "refs", "fetch": fields = common.union(["targetID"])
+            case "history": fields = common.union(["offset"])
+            case "switch": fields = common.union(["targetID", "name", "detached"])
+            case "diff": fields = common.union(["targetID", "staged"])
+            case "stage", "unstage": fields = common.union(["targetIDs"])
+            case "commit": fields = common.union(["snapshotID", "text"])
+            case "remoteChoices": fields = common.union(["targetID", "direction"])
+            case "syncPreview": fields = common.union(["targetID", "name"])
+            case "conflict": fields = common.union(["targetID"])
+            case "writeConflict": fields = common.union(["targetID", "choices", "whole", "resolved", "rebuild"])
+            case "abort": fields = common.union(["snapshotID"])
+            default: throw BridgeFailure.malformed
+            }
         case "openRecent": fields = ["entryID"]
         case "removeRecent": fields = ["entryIDs"]
         case "rememberPosition": fields = ["documentID", "mode", "line", "fraction"]
@@ -151,16 +171,41 @@ public struct BridgeGate {
             guard let href = object["href"] as? String, !href.isEmpty, href.utf16.count <= 8192,
                   href.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeFailure.malformed }
         }
-        if kind == "gitOperation" {
-            guard let operation = object["operation"] as? String,
-                  ["refresh", "fetch", "pull", "push", "stage", "unstage", "commit", "switch", "abort", "clone", "init"].contains(operation),
-                  let remote = object["remote"] as? String, remote.utf8.count <= 256,
-                  let reference = object["reference"] as? String, reference.utf8.count <= 4096,
-                  let expected = object["expected"] as? String, expected.utf8.count <= 4096,
-                  let message = object["message"] as? String, message.utf8.count <= 100_000,
-                  let kind = object["kind"] as? String, ["branch", "tag", "commit", ""].contains(kind),
-                  let paths = object["paths"] as? [String], paths.count <= 4096,
-                  paths.allSatisfy({ $0.utf8.count <= 4096 }) else { throw BridgeFailure.malformed }
+        if kind == "gitRetain" || kind == "gitCommand" {
+            for name in ["contextID", "snapshotID", "targetID", "parentID"] where fields.contains(name) {
+                guard let value = object[name] as? String,
+                      UUID(uuidString: value) != nil || name == "targetID" && ["fetch", "refs"].contains(object["action"] as? String ?? "") && value.isEmpty ||
+                      name == "parentID" && value.isEmpty else { throw BridgeFailure.malformed }
+            }
+            for name in ["retain", "staged", "resolved", "detached", "rebuild"] where fields.contains(name) {
+                guard boolean(object[name]) else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("name") {
+                guard let value = object["name"] as? String, value.utf8.count <= 1024, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("address") {
+                guard let value = object["address"] as? String, value.utf8.count <= 8192 else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("offset") {
+                guard let value = object["offset"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                      value.doubleValue.rounded() == value.doubleValue, (0...50_000).contains(value.doubleValue) else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("direction"), !["pull", "push"].contains(object["direction"] as? String ?? "") { throw BridgeFailure.malformed }
+            if fields.contains("text") {
+                guard let value = object["text"] as? String, value.utf8.count <= 64 * 1024, !value.contains("\0") else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("targetIDs") {
+                guard let values = object["targetIDs"] as? [String], (1...512).contains(values.count),
+                      Set(values).count == values.count, values.allSatisfy({ UUID(uuidString: $0) != nil }) else { throw BridgeFailure.malformed }
+            }
+            if fields.contains("choices") {
+                guard let whole = object["whole"] as? String, ["", "current", "incoming", "savedResult"].contains(whole),
+                      let choices = object["choices"] as? [[String: String]], choices.count <= 512,
+                      choices.allSatisfy({ value in
+                          Set(value.keys) == ["choice", "text"] && ["pending", "current", "incoming", "both", "edited"].contains(value["choice"]!) &&
+                          !value["text"]!.contains("\0") && (value["choice"] == "edited" || value["text"]!.isEmpty)
+                      }), choices.reduce(0, { $0 + $1["text"]!.utf8.count }) <= TextDocument.maximumBridgeBytes else { throw BridgeFailure.malformed }
+            }
         }
         if kind == "closeAllResult" {
             guard boolean(object["permitted"]), let items = object["documents"] as? [[String: Any]], items.count <= 1_000,

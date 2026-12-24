@@ -1,4 +1,4 @@
-import { markdown, renderDocument, localImageURL } from './renderer';
+import { markdown, renderDocument, localImageURL, configureQuickLookHTMLImages } from './renderer';
 import { imageLabel } from './image-syntax';
 import type { Ruler, Token } from 'markdown-it';
 
@@ -8,6 +8,7 @@ declare global {
 }
 
 const escape = markdown.utils.escapeHtml;
+configureQuickLookHTMLImages(source => globalThis.markfineQuickLookImage(source));
 
 // Keep markdown-it's parsing decisions. Find the original rule by its registered
 // name, not the function name (which can change when bundled).

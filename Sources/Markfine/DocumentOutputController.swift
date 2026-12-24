@@ -69,6 +69,9 @@ final class DocumentOutputController: NSObject {
         if (result["gifFallback"] as? Int ?? 0) > 0 {
             warnings.append(settings.text("部分 GIF 无法安全嵌入，已使用静态首帧。", "Some GIFs could not be safely embedded; their first frames were used."))
         }
+        if result["htmlFormattingFallback"] as? Bool == true {
+            warnings.append(settings.text("部分 HTML 样式或结构在 Word 中已简化，正文仍保留。", "Some HTML formatting or structure was simplified in Word. The content was retained."))
+        }
         let warning = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
         return target.map { .exported($0, warning: warning) } ?? .printed(warning: warning)
     }
@@ -303,6 +306,7 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
       } else if (!source.startsWith('data:image/') && !source.startsWith('#')) missing(node, source);
     }
     article.append(template.content);
+    for (const details of article.querySelectorAll('.safe-html-block details')) details.open = true;
     await document.fonts.ready;
     for (const node of article.querySelectorAll('svg image')) {
       if (!node.isConnected) continue;
@@ -382,6 +386,9 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
       if (value.tag === 'p' && node.classList.contains('output-image-block')) value.align = 'center';
       return value;
     };
-    return {nodes:[...article.childNodes].map(convert).filter(Boolean),images,html:article.innerHTML,missingImages};
+    const htmlFormattingFallback = [...article.querySelectorAll('.safe-html-inline,.safe-html-block *')].some(element =>
+      element.hasAttribute('style') || element.hasAttribute('rowspan') || element.hasAttribute('colspan') ||
+      /^(CAPTION|COLGROUP|DETAILS|SUMMARY|FIGCAPTION|RUBY|RT|RP|MARK|Q|ABBR|SMALL|SUB|SUP|KBD|SAMP|VAR)$/.test(element.tagName));
+    return {nodes:[...article.childNodes].map(convert).filter(Boolean),images,html:article.innerHTML,missingImages,htmlFormattingFallback};
     """
 }

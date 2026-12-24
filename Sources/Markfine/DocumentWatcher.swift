@@ -84,7 +84,8 @@ final class DocumentWatcher {
     }
 
     private func schedule(_ ids: Set<String>) {
-        pending.formUnion(ids); debounce?.cancel()
+        pending.formUnion(ids)
+        guard debounce == nil else { return }
         debounce = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard let self else { return }

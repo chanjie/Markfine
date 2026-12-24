@@ -51,8 +51,8 @@ final class WorkspaceFilePaste {
     private func copy(_ source: FileOperationItem, into directory: FileOperationItem, label: String) async throws {
         try await verifyScope()
         if source.directory {
-            let prefix = source.url.path == "/" ? "/" : source.url.path + "/"
-            guard directory.identity != source.identity, !directory.url.path.hasPrefix(prefix) else { throw FileOperationFailure.insideSource }
+            let containsTarget = try await Task.detached { try FileOperations.containsDirectory(source, destination: directory) }.value
+            guard !containsTarget else { throw FileOperationFailure.insideSource }
         }
         var name = source.url.lastPathComponent
         var existing: FileOperationItem?

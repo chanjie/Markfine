@@ -1,29 +1,17 @@
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type Token } from 'markdown-it';
 import { annotateSourceMaps, boundaryAttribute, mappedText, projectSource, sourceMeta, type SyntaxBranch } from './source-projection';
 import { installSelectedGFM, gfmAutolinkDestination } from './gfm-extensions';
 import { safeLink } from './links';
 import { t } from './localization';
 import { highlightCode } from './code-highlighting';
 import { imageLabel } from './image-syntax';
-import { sanitizeHTML } from './html-policy';
+import { decodeHTMLEntities, inlineHTMLGroups, staticHTMLBlock, type StaticTag, type StaticHTMLPart } from './html-policy';
 import { listBullet } from './list-bullets';
 export { validateDiagram } from './diagrams';
 
-export const markdown = new MarkdownIt('commonmark', { html: false, typographer: false });
+export const markdown = new MarkdownIt('commonmark', { html: true, typographer: false });
 installSelectedGFM(markdown);
-markdown.options.html = true;
-markdown.renderer.rules.html_inline = (tokens, index) => {
-  const source = tokens[index].content;
-  if (/^<input(?:\s+(?:checked="")?)?\s+disabled=""\s+type="checkbox"\s+class="task-marker"\s+aria-label="[^"]*">\s*$/.test(source)) return source;
-  const safe = sanitizeHTML(source, true);
-  return safe === undefined ? markdown.utils.escapeHtml(source) : `<span class="safe-html-inline">${safe}</span>`;
-};
-markdown.renderer.rules.html_block = (tokens, index) => {
-  const source = tokens[index].content, safe = sanitizeHTML(source, false);
-  return safe === undefined ? `<pre class="unsafe-html-source">${markdown.utils.escapeHtml(source)}</pre>\n`
-    : `<section class="safe-html-block">${safe}</section>\n`;
-};
-// HTML stays disabled. Comments are opaque escaped text, not executable markup or Markdown.
+// Comments remain opaque escaped text in the editor, never Markdown or HTML.
 markdown.inline.ruler.before('text', 'markfine-comment', (state, silent) => {
   if (!state.src.startsWith('<!--', state.pos)) return false;
   const end = state.src.indexOf('-->', state.pos + 4), to = end < 0 ? state.posMax : end + 3;
@@ -183,19 +171,112 @@ export function imagePlaceholder(source: string, alt: string, reason: ImageFailu
   return `<span class="image-placeholder" data-image-source="${escape(source)}" data-image-reason="${reason}" role="button" tabindex="0" aria-expanded="false"${boundary}><span class="image-placeholder-icon" aria-hidden="true">▧</span><strong>${escape(alt || t('图片', 'Image'))}</strong> · ${describeImageFailure(reason)} <code>${escape(source)}</code></span>`;
 }
 
-markdown.renderer.rules.image = (tokens, index, _options, env) => {
-  const token = tokens[index];
-  const source = String(token.attrGet('src') ?? '');
-  const { alt, width } = imageLabel(token.content);
-  const id = String(env?.documentID ?? '');
-  const decision = env?.interactiveImages ? interactiveImage(id, source) : null;
+function renderImageReference(source: string, alt: string, id: string, interactive: boolean,
+                              { width, boundary = '', attributes = '' }: { width?: number; boundary?: string; attributes?: string } = {}): string {
+  const decision = interactive ? interactiveImage(id, source) : null;
   const url = decision ? decision.url : localImageURL(source, id) ?? remoteImageURL(source, id);
   const escape = markdown.utils.escapeHtml;
-  const boundary = boundaryAttribute(token.meta);
   if (!url) return decision ? imagePlaceholder(source, alt, decision.reason ?? 'unsupported', boundary)
     : `<span class="image-placeholder" data-image-source="${escape(source)}"${boundary}>${t('图片未加载', 'Image not loaded')} · ${escape(alt)} <code>${escape(source)}</code></span>`;
-  return `<img src="${escape(url)}" alt="${escape(alt)}" data-image-source="${escape(source)}"${width ? ` width="${width}" data-image-width="${width}"` : ''} loading="lazy" decoding="async"${boundary}>`;
+  return `<img src="${escape(url)}" alt="${escape(alt)}" data-image-source="${escape(source)}"${width ? ` width="${width}" data-image-width="${width}"` : ''} loading="lazy" decoding="async"${attributes}${boundary}>`;
+}
+markdown.renderer.rules.image = (tokens, index, _options, env) => {
+  const token = tokens[index], { alt, width } = imageLabel(token.content);
+  return renderImageReference(String(token.attrGet('src') ?? ''), alt, String(env?.documentID ?? ''), env?.interactiveImages === true,
+    { width, boundary: boundaryAttribute(token.meta) });
 };
+
+const verifiedHTMLTags = new WeakMap<Token, StaticTag>();
+const verifiedHTMLBlocks = new WeakMap<Token, StaticHTMLPart[] | null>();
+const decode = markdown.utils.unescapeAll, escape = markdown.utils.escapeHtml;
+const normalize = (href: string) => markdown.normalizeLink(href);
+export const decodedHTMLText = (text: string) => decodeHTMLEntities(text, decode);
+export const approvedHTMLBlock = (source: string) => staticHTMLBlock(source, decode, normalize);
+export function approvedInlineHTML<T>(tokens: readonly T[],
+  tagAt: Parameters<typeof inlineHTMLGroups<T>>[1], boundary: Parameters<typeof inlineHTMLGroups<T>>[2]) {
+  return inlineHTMLGroups(tokens, tagAt, boundary, decode, normalize);
+}
+function approvedBlockToken(token: Token): StaticHTMLPart[] | null {
+  const stored = verifiedHTMLBlocks.get(token);
+  if (stored !== undefined) return stored;
+  const parsed = approvedHTMLBlock(token.content) ?? null;
+  verifiedHTMLBlocks.set(token, parsed); return parsed;
+}
+function authorizeInlineTokens(tokens: readonly Token[]): void {
+  if (!tokens.some(token => token.type === 'html_inline')) return;
+  let links = 0;
+  const nesting = tokens.map(token => {
+    if (token.type === 'link_close') links--;
+    const insideLink = links > 0;
+    if (token.type === 'link_open') links++;
+    return { token, insideLink };
+  });
+  const pairs = approvedInlineHTML(nesting,
+    item => item.token.type === 'html_inline' ? { source: item.token.content, level: item.token.level, insideLink: item.insideLink } : undefined,
+    ({ token }) => token.nesting || token.type === 'image' ? { depth: token.level, link: token.type === 'link_open' } : undefined);
+  for (const group of pairs) for (const [index, tag] of group.tags) verifiedHTMLTags.set(tokens[index], tag);
+}
+markdown.core.ruler.push('markfine-static-html', state => {
+  for (const token of state.tokens) if (token.children) authorizeInlineTokens(token.children);
+});
+
+interface HTMLRenderOptions { documentID?: string; interactiveImages?: boolean; hideComments?: boolean }
+let quickLookHTMLImage: ((source: string) => string | null) | undefined;
+export function configureQuickLookHTMLImages(resolve: (source: string) => string | null): void { quickLookHTMLImage = resolve; }
+export function serializeStaticTag(tag: StaticTag, env: HTMLRenderOptions, inline = false): string {
+  if (tag.closing) return `</${tag.name}>`;
+  const metadata = inline ? ' class="safe-html-inline"' : '';
+  const attributes = metadata + [...tag.attributes].filter(([name]) => name !== 'src' && name !== 'alt')
+    .map(([name, value]) => ` ${name}="${escape(value)}"`).join('');
+  if (tag.name === 'img') {
+    const source = tag.attributes.get('src')!, alt = tag.attributes.get('alt') ?? '';
+    if (quickLookHTMLImage) {
+      const data = localImageURL(source, 'preview') ? quickLookHTMLImage(source) : null;
+      return data?.startsWith('data:image/') ? `<img src="${escape(data)}" alt="${escape(alt)}"${attributes}>`
+        : imagePlaceholder(source, alt, 'unavailable');
+    }
+    return renderImageReference(source, alt, env.documentID ?? '', env.interactiveImages === true, { attributes });
+  }
+  return `<${tag.name}${attributes}${tag.name === 'a' ? ' rel="noreferrer noopener"' : ''}>`;
+}
+export function serializeHTMLBlock(parts: readonly StaticHTMLPart[], env: HTMLRenderOptions, sourceLine = 0, mapSource = false): string {
+  if (env.hideComments && parts.every(part => part.kind === 'comment' || part.kind === 'text' && !part.text.trim())) return '';
+  const html = parts.map(part => {
+    if (part.kind === 'tag') return serializeStaticTag(part.tag, env);
+    if (part.kind === 'comment') return env.hideComments ? '' : `<span class="markdown-comment">${escape(part.text)}</span>`;
+    const text = decodedHTMLText(part.text);
+    if (!mapSource || !text.trim()) return escape(text);
+    const segments = [[0, text.length, part.from, part.from + part.text.length, text === part.text ? 0 : 1]];
+    return `<span data-source-segments="${escape(JSON.stringify(segments))}">${escape(text)}</span>`;
+  }).join('');
+  return `<div class="safe-html-block" data-source-line="${sourceLine}">${html}</div>\n`;
+}
+markdown.renderer.rules.markfine_task = (tokens, index) => {
+  const checked = tokens[index].meta?.checked === true;
+  return `<input ${checked ? 'checked="" ' : ''}disabled="" type="checkbox" class="task-marker" aria-label="${checked ? t('已完成', 'Completed') : t('未完成', 'Incomplete')}"> `;
+};
+markdown.renderer.rules.html_inline = (tokens, index, _options, env) => {
+  const token = tokens[index], tag = verifiedHTMLTags.get(token);
+  return tag ? serializeStaticTag(tag, env as HTMLRenderOptions | undefined ?? {}, true) : mappedText(escape(token.content), token.meta);
+};
+markdown.renderer.rules.html_block = (tokens, index, _options, env) => {
+  const token = tokens[index], safe = approvedBlockToken(token), line = token.map?.[0] ?? 0;
+  return safe ? serializeHTMLBlock(safe, env as HTMLRenderOptions | undefined ?? {}, line)
+    : `<pre class="unsafe-html-source" data-source-line="${line}">${escape(token.content)}</pre>\n`;
+};
+export function htmlImageSources(tokens: readonly Token[]): string[] {
+  const result: string[] = [];
+  for (const token of tokens) {
+    if (token.type === 'html_block') {
+      for (const part of approvedBlockToken(token) ?? []) if (part.kind === 'tag' && part.tag.name === 'img') result.push(part.tag.attributes.get('src')!);
+    } else if (token.type === 'html_inline') {
+      const tag = verifiedHTMLTags.get(token);
+      if (tag?.name === 'img') result.push(tag.attributes.get('src')!);
+    }
+    if (token.children) result.push(...htmlImageSources(token.children));
+  }
+  return result;
+}
 
 markdown.renderer.rules.link_open = (tokens, index) => {
   const token = tokens[index];
@@ -266,7 +347,7 @@ export function renderBlock(source: string, documentID: string, context: Referen
   if (hit !== undefined) return hit;
   // The block parser may add definitions to env. Never mutate a shared document context.
   const references = Object.assign(Object.create(null), context.references);
-  const env = { documentID, references, interactiveImages };
+  const env = { documentID, references, interactiveImages, hideComments };
   const parsed = markdown.parse(source, env);
   const tokens = hideComments ? withoutComments(parsed) : parsed;
   if (projection) annotateSourceMaps(tokens, projection);

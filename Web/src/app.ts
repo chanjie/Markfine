@@ -50,9 +50,9 @@ import { pairedPunctuation } from './paired-punctuation';
 import { continuedStart, listNumberingTransaction, orderedListEditing, orderedMarkerAt } from './ordered-lists';
 import { preserveLineEndings, replaceLineEndings, sourceLineEndings, lineEndings, serializeText, textPresentation, textParagraphRange, renderText, textSnapshot, selectedRawText } from './text-document';
 import { markdownInput, markdownTab, listIndentTransaction } from './markdown-input';
+import { GitUI } from './git-ui';
 
 interface RecentItem { id: string; name: string; path: string; directory: boolean }
-interface GitState { available: boolean; error?: string; root?: string; branch?: string; tag?: string; commit?: string; detached?: boolean; empty?: boolean; changes?: { path: string; status: string; staged: boolean; conflict: boolean }[]; remotes?: { name: string; url: string }[]; references?: { name: string; kind: string; commit: string; remote: string; local: boolean }[]; history?: { id: string; subject: string }[]; generation?: string }
 
 declare global {
   var __markfineBootstrap: Context;
@@ -115,9 +115,6 @@ export class EditorApplication {
   private readingPosition = 0;
   private wasEmpty = true;
   private recentItems: RecentItem[] = [];
-  private git?: GitState;
-  private gitView: 'changes' | 'history' | 'refs' = 'changes';
-  private gitSelected = '';
   private missingRecentID = '';
   private recentNoticeTimer = 0;
   private managingRecents = false;
@@ -169,6 +166,11 @@ export class EditorApplication {
   private readonly workspaceBrowser = new WorkspaceBrowser((kind, fields) => this.post(kind, fields), (entry, generation, pin, created) => this.openWorkspaceFile(entry, generation, pin, created),
     value => { this.applyPreferences({ showAllFiles: value }); this.persistPreference('showAllFiles', value); },
     () => this.setFilesHidden(false), message => this.setNotice(message));
+  private readonly git = new GitUI((kind, fields) => this.post(kind, fields),
+    ({ root, changes }) => this.workspaceBrowser.setGitChanges(root, changes), () => {
+      dismissContextMenu(); this.hideEditOptions();
+      byID('zoom-menu').hidden = true; byID('zoom-button').setAttribute('aria-expanded', 'false');
+    });
 
   constructor() {
     byID('editor').addEventListener('editor-toggle-source', () => this.command('toggleSource'));
@@ -239,8 +241,6 @@ export class EditorApplication {
     });
     workspace.addEventListener('pointerleave', () => { lastEdge = undefined; });
     byID('toggle-reading').onclick = () => this.command('toggleReading');
-    byID('git-status').onclick = () => { this.post('gitOpen'); this.openGitPanel(); };
-    byID('close-git').onclick = () => byID<HTMLDialogElement>('git-dialog').close();
     byID('edit-options-button').onclick = () => {
       if (byID('edit-options-control').hidden) return;
       dismissContextMenu();
@@ -300,12 +300,12 @@ export class EditorApplication {
     // A rendered image is not editable text. Cancel before CodeMirror's
     // mousedown positions its caret at either edge of the replacement widget.
     byID('editor').addEventListener('mousedown', event => {
-      if (!isPreviewImage(event.target)) return;
+      if (!isPreviewImage(event.target) || (event.target instanceof Element && event.target.closest('.live-html-preview,.live-html-inline-widget'))) return;
       if (isContextGesture(event)) this.imageContextSelection.begin();
       event.preventDefault();
     }, true);
     byID('editor').addEventListener('pointerdown', event => {
-      if (!isPreviewImage(event.target)) return;
+      if (!isPreviewImage(event.target) || (event.target instanceof Element && event.target.closest('.live-html-preview,.live-html-inline-widget'))) return;
       if (isContextGesture(event)) this.imageContextSelection.begin();
       event.preventDefault();
       this.pointerSelecting = false; this.pointerSelection = undefined;
@@ -314,7 +314,7 @@ export class EditorApplication {
       if (this.view) stopScroll(this.view.scrollDOM);
     }, true);
     byID('editor').addEventListener('contextmenu', event => {
-      if (isPreviewImage(event.target)) this.imageContextSelection.protectMenu();
+      if (isPreviewImage(event.target) && !(event.target instanceof Element && event.target.closest('.live-html-preview,.live-html-inline-widget'))) this.imageContextSelection.protectMenu();
     }, true);
     byID('editor').addEventListener('click', event => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
@@ -451,7 +451,7 @@ export class EditorApplication {
   }
   post(kind: string, fields: Record<string, unknown> = {}): void {
     const { protocolVersion, sessionID, capability } = context;
-    transport({ protocolVersion, sessionID, capability, kind, ...fields });
+    transport({ ...fields, protocolVersion, sessionID, capability, kind });
   }
   private diagnostic(event: string): void {
     const now = Date.now(); if (now - (this.diagnostics.get(event) ?? 0) < 5000) return;
@@ -571,7 +571,7 @@ export class EditorApplication {
     let sources = this.imageReferences.get(doc);
     if (!sources && index) {
       const content = doc.toString();
-      sources = content.includes('![') ? imageSources(content) : [];
+      sources = content.includes('![') || /<img[\s/>]/i.test(content) ? imageSources(content) : [];
       this.imageReferences.set(doc, sources);
     }
     const cached = this.blockedImageReferences;
@@ -770,7 +770,7 @@ export class EditorApplication {
       if (this.reading) previous.readerScroll = byID('reader').scrollTop;
       else { previous.scroll = scroll; previous.scrollLeft = this.view.scrollDOM.scrollLeft; }
     }
-    this.activeID = id; this.homeVisible = false; this.restoreDocumentPanelState(id);
+    this.git.closeMenu(); this.activeID = id; this.homeVisible = false; this.restoreDocumentPanelState(id);
     this.readingMatch = undefined;
     if (this.view) this.view.setState(next.state);
     else this.view = new EditorView({ state: next.state, parent: byID('editor') });
@@ -801,6 +801,11 @@ export class EditorApplication {
   }
   private showHome(): void {
     if (this.composing() || this.closing || document.querySelector('dialog[open]')) return;
+    this.leaveDocument(true);
+    this.post('home'); this.applyLayout(); this.renderChrome(); byID('show-home').focus({ preventScroll: true });
+  }
+  private leaveDocument(home: boolean): void {
+    this.git.closeMenu();
     this.hideEditOptions(); dismissContextMenu();
     if (this.reading) this.setReading(false);
     const item = this.active;
@@ -811,8 +816,7 @@ export class EditorApplication {
     }
     this.hideFind(); this.documentTransition.cancel(); this.copyHighlight.clear(); this.dismissResume();
     this.positionJump++; this.findGeneration++; cancelAnimationFrame(this.centerFrame); this.centerFrame = 0;
-    this.latestOpenRequest = ''; this.openRequests.clear(); this.activeID = ''; this.homeVisible = true; this.resetToolReveals();
-    this.post('home'); this.applyLayout(); this.renderChrome(); byID('show-home').focus({ preventScroll: true });
+    this.latestOpenRequest = ''; this.openRequests.clear(); this.activeID = ''; this.homeVisible = home; this.resetToolReveals();
   }
   private switchTab(direction: number): void {
     const ids = [...this.documents.keys()]; if (!ids.length) return;
@@ -887,7 +891,7 @@ export class EditorApplication {
       }
     }
     item.encoding = message.encoding; item.externalStatus = undefined; item.keepExternal = false;
-    item.saves.reloaded(item.state.doc, item.state.field(lineEndings).key, item.encoding, endings.preferred);
+    if (changed || item.saves.dirty) item.saves.reloaded(item.state.doc, item.state.field(lineEndings).key, item.encoding, endings.preferred);
     if (this.active === item && manual) this.setNotice(t('已从磁盘刷新文档', 'Document refreshed from disk'), true);
     this.renderChrome();
     return true;
@@ -1367,7 +1371,7 @@ export class EditorApplication {
         this.hideFind(); this.view?.destroy(); this.view = null; byID('editor').replaceChildren();
         if (this.reading) this.setReading(false);
         this.homeVisible = !this.workspaceBrowser.root; this.restoreFolderPanelState(); this.resetToolReveals();
-        this.post('home');
+        this.post(this.homeVisible ? 'home' : 'folderPage');
       }
     }
   }
@@ -1450,7 +1454,10 @@ export class EditorApplication {
     byID('statistics').title = count;
     byID('statistics').setAttribute('aria-label', count);
     byID('count').textContent = count;
-    byID('zoom-button').textContent = `${Math.round(this.zoom * 100)}%`;
+    const zoom = byID('zoom-button'), percentage = `${Math.round(this.zoom * 100)}%`;
+    zoom.textContent = percentage;
+    zoom.title = `${t('内容缩放', 'Content zoom')} · ${percentage}`;
+    zoom.setAttribute('aria-label', zoom.title);
     this.updateFindCount();
   }
   private toggleOutline(): void {
@@ -1575,11 +1582,10 @@ export class EditorApplication {
     document.body.classList.toggle('text-file', !!item?.textFile);
     document.body.classList.toggle('no-document', !item || item.unsupported);
     const home = !item && (this.homeVisible || !this.workspaceBrowser.root);
-    byID('recent-panel').hidden = !home;
-    // Keep the welcome canvas mounted beneath the recent list. This preserves
-    // the empty-state hints for assistive/host inspection without letting it
-    // cover the home page's recent locations.
-    byID('empty').hidden = !!item;
+    const recentPanel = byID('recent-panel'), showHome = home && recentPanel.hidden;
+    recentPanel.hidden = !home;
+    if (showHome) this.git.localize();
+    byID('empty').hidden = !!item || home;
     byID('show-home').setAttribute('aria-pressed', String(home));
     if (!item && !home && !this.wasEmpty) renderEmptyState(true); this.wasEmpty = !item;
     this.renderModeControls(item);
@@ -1598,67 +1604,6 @@ export class EditorApplication {
     const english = { loaded: 'Opened', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
     byID('status').textContent = item ? item.saves.error || `${t(labels[item.saves.state], english[item.saves.state])}${item.saves.dirty ? t(' · 有未保存修改', ' · Unsaved changes') : ''}${item.savedAt ? ' · ' + formatTimestamp(item.savedAt, this.preferences.timeZone) : ''}` : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
     this.updateCount(); this.renderOutline(); this.scheduleHint(); this.updateImagePolicyNotice();
-    this.renderGitStatus();
-  }
-  private renderGitStatus(): void {
-    const button = byID<HTMLButtonElement>('git-status');
-    button.hidden = false;
-    if (!this.git?.available) { byID('git-status-label').textContent = 'Git'; return; }
-    const name = this.git.detached ? this.git.tag || `HEAD · ${(this.git.commit ?? '').slice(0, 8)}` : `${this.git.branch || 'HEAD'} · ${(this.git.commit ?? '暂无提交').slice(0, 8)}`;
-    byID('git-status-label').textContent = name; button.title = `${name}\n${this.git.root ?? ''}`;
-  }
-  private openGitPanel(): void { const dialog = byID<HTMLDialogElement>('git-dialog'); if (!dialog.open) dialog.showModal(); this.renderGitPanel(); }
-  private gitCommand(operation: string, values: Partial<{ remote: string; reference: string; expected: string; message: string; paths: string[]; kind: string }> = {}): void {
-    this.post('gitOperation', { requestID: newID(), operation, remote: values.remote ?? '', reference: values.reference ?? this.git?.branch ?? '', expected: values.expected ?? this.git?.commit ?? '', message: values.message ?? '', paths: values.paths ?? [], kind: values.kind ?? '' });
-  }
-  private renderGitPanel(): void {
-    const panel = byID('git-panel'); panel.replaceChildren();
-    if (!this.git?.available) {
-      const message = document.createElement('p'); message.className = 'git-panel-message'; message.textContent = this.git?.error ?? t('未检测到 Git 仓库。', 'No Git repository detected.'); panel.append(message);
-      const clone = document.createElement('div'); clone.className = 'git-panel-actions';
-      const address = document.createElement('input'); address.placeholder = 'https://example.org/team/notebook.git'; address.style.flex = '1';
-      const cloneButton = document.createElement('button'); cloneButton.textContent = t('克隆', 'Clone'); cloneButton.onclick = () => this.gitCommand('clone', { remote: address.value, reference: address.value.split('/').pop()?.replace(/\.git$/i, '') ?? '' });
-      const initButton = document.createElement('button'); initButton.textContent = t('初始化仓库', 'Initialize Repository'); initButton.onclick = () => this.gitCommand('init');
-      clone.append(address, cloneButton, initButton); panel.append(clone); return;
-    }
-    const toolbar = document.createElement('div'); toolbar.className = 'git-panel-toolbar';
-    const title = document.createElement('strong'); title.textContent = `${this.git.root} · ${this.git.branch || 'HEAD'}`; toolbar.append(title);
-    const refresh = document.createElement('button'); refresh.textContent = t('刷新', 'Refresh'); refresh.onclick = () => this.gitCommand('refresh'); toolbar.append(refresh);
-    const abort = document.createElement('button'); abort.textContent = t('中止合并／变基', 'Abort Merge / Rebase'); abort.onclick = () => this.gitCommand('abort'); toolbar.append(abort); panel.append(toolbar);
-    const grid = document.createElement('div'); grid.className = 'git-panel-grid';
-    const nav = document.createElement('nav'); nav.className = 'git-panel-nav';
-    for (const [key, label] of [['changes', t('变更', 'Changes')], ['history', t('提交历史', 'History')], ['refs', t('分支与 Tag', 'Branches & Tags')]] as const) {
-      const button = document.createElement('button'); button.textContent = label; button.classList.toggle('active', this.gitView === key); button.onclick = () => { this.gitView = key; this.renderGitPanel(); }; nav.append(button);
-    }
-    grid.append(nav); const main = document.createElement('section'); main.className = 'git-panel-main';
-    if (this.gitView === 'changes') this.renderGitChanges(main); else if (this.gitView === 'history') this.renderGitHistory(main); else this.renderGitRefs(main);
-    grid.append(main); panel.append(grid);
-  }
-  private renderGitChanges(main: HTMLElement): void {
-    const changes = this.git?.changes ?? [];
-    if (!changes.length) { main.textContent = t('工作区没有变更。', 'The working tree is clean.'); return; }
-    const list = document.createElement('div'); list.className = 'git-file-list';
-    for (const change of changes) { const row = document.createElement('button'); row.className = 'git-file' + (change.path === this.gitSelected ? ' active' : ''); row.append(document.createTextNode(change.conflict ? '!' : change.staged ? 'S' : change.status)); const path = document.createElement('code'); path.textContent = change.path; row.append(path); row.onclick = () => { this.gitSelected = change.path; this.renderGitPanel(); }; list.append(row); }
-    main.append(list); const selected = changes.find(change => change.path === this.gitSelected) ?? changes[0]; const actions = document.createElement('div'); actions.className = 'git-panel-actions';
-    const stage = document.createElement('button'); stage.textContent = selected.staged ? t('取消暂存', 'Unstage') : t('暂存', 'Stage'); stage.onclick = () => this.gitCommand(selected.staged ? 'unstage' : 'stage', { paths: [selected.path] }); actions.append(stage);
-    const message = document.createElement('input'); message.placeholder = t('提交说明', 'Commit message'); message.style.flex = '1'; const commit = document.createElement('button'); commit.textContent = t('提交', 'Commit'); commit.onclick = () => this.gitCommand('commit', { message: message.value }); actions.append(message, commit); main.append(actions);
-  }
-  private renderGitHistory(main: HTMLElement): void { const list = document.createElement('div'); list.className = 'git-file-list'; for (const commit of this.git?.history ?? []) { const row = document.createElement('button'); row.className = 'git-file'; row.textContent = `${commit.id.slice(0, 10)} · ${commit.subject}`; list.append(row); } main.append(list); }
-  private renderGitRefs(main: HTMLElement): void {
-    const list = document.createElement('div'); list.className = 'git-file-list';
-    for (const ref of this.git?.references ?? []) {
-      const row = document.createElement('button'); row.className = 'git-file';
-      row.textContent = `${ref.kind === 'tag' ? 'Tag' : ref.remote ? 'Remote' : 'Branch'} · ${ref.name} · ${ref.commit.slice(0, 8)}`;
-      row.onclick = () => { if (ref.local) this.gitCommand('switch', { reference: ref.name, expected: ref.commit, kind: ref.kind }); }; list.append(row);
-    }
-    for (const remote of this.git?.remotes ?? []) {
-      const group = document.createElement('div'); group.className = 'git-panel-actions';
-      const name = document.createElement('strong'); name.textContent = remote.name; group.append(name);
-      const fetch = document.createElement('button'); fetch.textContent = 'Fetch'; fetch.onclick = () => this.gitCommand('fetch', { remote: remote.name }); group.append(fetch);
-      const pull = document.createElement('button'); pull.textContent = 'Pull'; pull.disabled = !this.git?.branch; pull.onclick = () => this.gitCommand('pull', { remote: remote.name, reference: this.git?.branch ?? '', kind: 'branch' }); group.append(pull);
-      const push = document.createElement('button'); push.textContent = 'Push'; push.disabled = !this.git?.branch || !this.git?.commit; push.onclick = () => this.gitCommand('push', { remote: remote.name, reference: this.git?.branch ?? '', expected: this.git?.commit ?? '', kind: 'branch' }); group.append(push); main.append(group);
-    }
-    const fetch = document.createElement('button'); fetch.textContent = t('Fetch 全部远端', 'Fetch All Remotes'); fetch.onclick = () => this.gitCommand('fetch', { remote: '*' }); main.append(list, fetch);
   }
   private renderModeControls(item: EditorDocument | undefined): void {
     const available = !!item && !item.unsupported, mode = byID<HTMLButtonElement>('toggle-reading');
@@ -1692,6 +1637,7 @@ export class EditorApplication {
   receive(message: Record<string, unknown>): boolean {
     if (message.protocolVersion !== 1 || message.sessionID !== context.sessionID) return false;
     const kind = message.kind;
+    if (this.git.receive(message)) return true;
     if(kind==='imageStorage'){
       const value=message.value as {prefixes?:unknown}|undefined;configureImageSources(value?.prefixes);
       for(const item of this.documents.values())this.edit(item.id,{effects:preferencesEffect.of(this.preferences)});
@@ -1717,6 +1663,8 @@ export class EditorApplication {
     if (kind === 'clearPositions') { for (const item of this.documents.values()) item.resume = undefined; this.dismissResume(); return true; }
     if (this.workspaceBrowser.receive(message)) {
       if (kind === 'workspace') {
+        this.git.closeMenu();
+        if (message.focusFolder === true) this.leaveDocument(false);
         this.latestOpenRequest = ''; this.openRequests.clear(); this.cleanupStalePreviews('');
         if (!this.active && message.showFolder !== false) { this.homeVisible = false; this.restoreFolderPanelState(); this.resetToolReveals(); }
         this.renderChrome(); this.applyLayout();
@@ -1741,13 +1689,6 @@ export class EditorApplication {
     else if (kind === 'externalStatus') {
       const item = this.documents.get(String(message.documentID));
       if (item) { item.externalStatus = typeof message.text === 'string' && message.text ? message.text : undefined; this.renderChrome(); }
-    }
-    else if (kind === 'gitState') {
-      this.git = message.available === true ? message as unknown as GitState : { available: false, error: String(message.error ?? '') };
-      this.renderGitStatus(); if (byID<HTMLDialogElement>('git-dialog').open) this.renderGitPanel();
-    } else if (kind === 'gitOperationReceipt') {
-      if (message.outcome !== 'success') this.setNotice(String(message.error ?? t('Git 操作失败。', 'Git operation failed.')));
-      this.post('gitOpen');
     }
     else if (kind === 'fileOperationLock') {
       const id = String(message.operationID), targets = message.documents as { documentID: string; revision: number }[];
@@ -1817,6 +1758,7 @@ export class EditorApplication {
     this.preferences = normalizePreferences(value, this.preferences);
     byID<HTMLInputElement>('show-workspace-recents').checked = this.preferences.showWorkspaceRecents;
     setLanguage(this.preferences.locale); localizePage(); renderEmptyState();
+    if (before.locale !== this.preferences.locale) this.git.localize();
     if (before.focusMode !== this.preferences.focusMode || before.focusEffect !== this.preferences.focusEffect || before.lineNumbers !== this.preferences.lineNumbers || before.shortcutHints !== this.preferences.shortcutHints || before.locale !== this.preferences.locale)
       for (const item of this.documents.values()) this.edit(item.id, { effects: preferencesEffect.of(this.preferences) });
     let fonts = document.getElementById('user-fonts'); if (!fonts) { fonts = document.createElement('style'); fonts.id = 'user-fonts'; document.head.append(fonts); }

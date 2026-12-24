@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, StateEffect, StateField, type Text, type 
 import { forceParsing } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
-import { renderBlock, interactiveImage, imageRenderStamp, type ReferenceContext } from './renderer';
+import { renderBlock, interactiveImage, imageRenderStamp, approvedHTMLBlock, serializeHTMLBlock, type ReferenceContext } from './renderer';
 import { referenceIndex, refreshReferences } from './reference-context';
 import { mappedCaretAtPoint } from './source-hit';
 import { editorPreferences, preferencesEffect, sourceMode, sourceModeEffect } from './editor-preferences';
@@ -167,6 +167,29 @@ class TaskMarker extends WidgetType {
 
 interface ImageMeasurement { height: number; width: number; naturalWidth: number; naturalHeight: number }
 const imageObservers = new WeakMap<HTMLElement, ResizeObserver>();
+class StaticHTMLWidget extends WidgetType {
+  private readonly stamp: string;
+  constructor(readonly text: string, readonly sourceFrom: number, readonly documentID: string, readonly focusClass: string,
+              readonly parts: NonNullable<ReturnType<typeof approvedHTMLBlock>>, readonly hydrate: (element: HTMLElement) => void) {
+    super(); this.stamp = imageRenderStamp(documentID);
+  }
+  eq(other: StaticHTMLWidget): boolean {
+    return this.text === other.text && this.sourceFrom === other.sourceFrom && this.documentID === other.documentID &&
+      this.focusClass === other.focusClass && this.stamp === other.stamp;
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const element = document.createElement('section');
+    element.className = `markdown-block live-html-preview source-line-number ${this.focusClass}`;
+    element.dataset.sourceFrom = String(this.sourceFrom); element.dataset.sourceLength = String(this.text.length);
+    element.dataset.line = String(view.state.doc.lineAt(this.sourceFrom).number);
+    element.innerHTML = serializeHTMLBlock(this.parts, { documentID: this.documentID, interactiveImages: true }, 0, true);
+    this.hydrate(element);
+    return element;
+  }
+  ignoreEvent(event: Event): boolean {
+    return event.type === 'contextmenu' && event.target instanceof Element && !!event.target.closest('img,.image-placeholder');
+  }
+}
 class BlockWidget extends WidgetType {
   private readonly initialEstimate: number;
   private readonly imageStamp: string;
@@ -284,7 +307,8 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
   const index = state.field(referenceIndex), range = state.field(viewport);
   const raw = state.field(sourceMode), numbers = state.field(editorPreferences).lineNumbers;
   const joins: ReturnType<Decoration['range']>[] = [];
-  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins);
+  const html = { documentID, hydrate };
+  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins, html);
   const position = state.selection.main.head;
   let active = index.tree.resolveInner(position, -1);
   while (active.parent && !/^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12]|Table|FencedCode|CodeBlock|HTMLBlock|CommentBlock)$/.test(active.name)) active = active.parent;
@@ -340,21 +364,22 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
       const construction = state.field(tableConstruction, false);
       if (construction && node.from <= construction.to && node.to >= construction.from) {
         const presentation = sourceTablePresentation(state, node, range);
-        result.push(...presentation.marks, ...inlineDecorations(state, index.tree, node.from, node.to, index.context, true, true));
+        result.push(...presentation.marks, ...inlineDecorations(state, index.tree, node.from, node.to, index.context, true, true, undefined, html));
         for (const line of presentation.lines) {
           lineClass(line.from, line.to, line.className); lineAttributes.set(line.from, line.attributes);
         }
         return false;
       }
-      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(node.from, node.to), node.from, focusClass(node.from, node.to)), block: true }).range(node.from, node.to)); return false;
+      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(node.from, node.to), node.from, focusClass(node.from, node.to), html), block: true }).range(node.from, node.to)); return false;
     }
     if (name === 'HTMLBlock' && !raw) {
       const source = state.sliceDoc(node.from, node.to);
-      if (renderBlock(source, documentID, index.context).includes('safe-html-block')) {
-        const widget = new BlockWidget(source, node.from, documentID, index.context, hydrate, focusClass(node.from, node.to));
-        if (position >= node.from && position <= node.to) result.push(Decoration.widget({ widget, block: true, side: 1 }).range(node.to));
-        else { result.push(Decoration.replace({ widget, block: true }).range(node.from, node.to)); return false; }
-      }
+      // Multi-line nested quote/list prefixes cannot be stripped without a
+      // proven source map. The source remains editable in that case.
+      const parts = node.parent?.name === 'Document' && !state.selection.ranges.some(selection =>
+        selection.from <= node.to && selection.to >= node.from) ? approvedHTMLBlock(source) : undefined;
+      if (parts) result.push(Decoration.replace({ block: true,
+        widget: new StaticHTMLWidget(source, node.from, documentID, focusClass(node.from, node.to), parts, hydrate) }).range(node.from, node.to));
       return false;
     }
     if (name === 'Image') return false;
@@ -425,7 +450,7 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
   if (!raw && active.name === 'Table' && !activeTableRendered) {
     const construction = state.field(tableConstruction, false);
     if (!construction || active.from > construction.to || active.to < construction.from) {
-      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(active.from, active.to), active.from, focusClass(active.from, active.to)), block: true }).range(active.from, active.to));
+      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(active.from, active.to), active.from, focusClass(active.from, active.to), html), block: true }).range(active.from, active.to));
     }
   }
   for (const [from, classes] of lines) {
@@ -463,7 +488,7 @@ function retainUnparsedActiveTable(previous: DecorationSet, next: DecorationSet,
     }
     // Read the current authoritative source; retain presentation only. Completed
     // parsing, source mode, structural edits, or leaving the table use normal rendering.
-    retained.push(Decoration.replace({ widget: new TableWidget(source, mappedFrom, 'focused-block'), block: true }).range(mappedFrom, mappedTo));
+    retained.push(Decoration.replace({ widget: new TableWidget(source, mappedFrom, 'focused-block', widget.html), block: true }).range(mappedFrom, mappedTo));
   });
   return retained.length ? next.update({ add: retained, sort: true }) : next;
 }
@@ -484,8 +509,10 @@ function renderedPosition(view: EditorView, target: EventTarget | null, point: {
 }
 
 const renderedSelection = EditorView.mouseSelectionStyle.of((view, event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  const html = target?.closest('.live-html-preview,.live-html-inline-widget');
   if (event.button !== 0 || event.ctrlKey || view.composing || view.state.field(composition) ||
-      isPreviewImage(event.target) || (event.target instanceof Element && event.target.closest('a'))) return null;
+      !html && isPreviewImage(target) || target?.closest('a') && (!html || event.metaKey)) return null;
   let start = renderedPosition(view, event.target, { x: event.clientX, y: event.clientY });
   if (start === null) return null;
   let original = view.state.selection;

@@ -213,6 +213,7 @@ public enum WordDocument {
                 }.joined()
             case "table":
                 let rows = descendants(node, tag: "tr"), count = max(1, rows.map { ($0.children ?? []).filter { ["td", "th"].contains($0.tag) }.count }.max() ?? 1)
+                let captions = children.filter { $0.tag == "caption" }.map { paragraph(inlines($0.children ?? [])) }.joined()
                 let widths = (0..<count).map { $0 == count - 1 ? 9026 - (9026 / count) * (count - 1) : 9026 / count }
                 let grid = widths.map { "<w:gridCol w:w=\"\($0)\"/>" }.joined()
                 let body = rows.map { row in
@@ -223,11 +224,25 @@ public enum WordDocument {
                     }.joined() + "</w:tr>"
                 }.joined()
                 let borders = ["top","left","bottom","right","insideH","insideV"].map { "<w:\($0) w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/>" }.joined()
-                return "<w:tbl><w:tblPr><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblBorders>\(borders)</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>\(grid)</w:tblGrid>\(body)</w:tbl>\(paragraph(""))"
+                return captions + "<w:tbl><w:tblPr><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblBorders>\(borders)</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>\(grid)</w:tblGrid>\(body)</w:tbl>\(paragraph(""))"
             case "hr": return paragraph("", properties: "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/></w:pBdr>")
             case "img": return paragraph(image(node))
             case "#text": return (node.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : paragraph(run(node.text ?? ""))
-            default: return children.map { block($0, depth: depth) }.joined()
+            default:
+                let inlineTags: Set<String> = ["#text", "span", "strong", "b", "em", "i", "u", "s", "del", "ins", "mark", "small", "sub", "sup", "kbd", "samp", "var", "q", "abbr", "ruby", "rt", "rp", "br", "a", "img", "code"]
+                var inline: [ExportNode] = [], output = ""
+                func flush() {
+                    if inline.contains(where: { $0.tag != "#text" || !(($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }) {
+                        output += paragraph(inlines(inline))
+                    }
+                    inline.removeAll(keepingCapacity: true)
+                }
+                for child in children {
+                    if inlineTags.contains(child.tag) { inline.append(child) }
+                    else { flush(); output += block(child, depth: depth) }
+                }
+                flush()
+                return output
             }
         }
         func flatten(_ node: ExportNode) -> String { node.text ?? (node.children ?? []).map(flatten).joined() }
@@ -244,6 +259,8 @@ public enum WordDocument {
             case "strong", "b": return inlines(node.children ?? [], properties: properties + "<w:b/>")
             case "em", "i": return inlines(node.children ?? [], properties: properties + "<w:i/>")
             case "s", "del": return inlines(node.children ?? [], properties: properties + "<w:strike/>")
+            case "u", "ins": return inlines(node.children ?? [], properties: properties + "<w:u w:val=\"single\"/>")
+            case "sub", "sup": return inlines(node.children ?? [], properties: properties + "<w:vertAlign w:val=\"\(node.tag == "sub" ? "subscript" : "superscript")\"/>")
             case "code": return inlines(node.children ?? [], properties: properties + "<w:rFonts w:ascii=\"Menlo\" w:hAnsi=\"Menlo\" w:eastAsia=\"\(xml(options.chinese))\"/>")
             case "a":
                 if let href = node.href, let url = URL(string: href), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return "<w:hyperlink r:id=\"\(relation("hyperlink", href, external: true))\">\(inlines(node.children ?? [], properties: properties + "<w:color w:val=\"315C80\"/><w:u w:val=\"single\"/>"))</w:hyperlink>" }

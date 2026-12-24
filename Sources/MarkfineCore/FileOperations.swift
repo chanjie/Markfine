@@ -120,12 +120,56 @@ public enum FileOperations {
         }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
+    /// Walk the selected destination's actual ancestry, including volume and
+    /// case aliases that cannot be decided from the spelling of a path.
+    public static func containsDirectory(_ source: FileOperationItem, destination: FileOperationItem) throws -> Bool {
+        let folder = try destination.folder()
+        try source.verify()
+        let first = openat(folder.fd.value, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard first >= 0 else { throw FileOperationFailure.io(errno) }
+        var current = OwnedFD(first), identity = folder.identity
+        for _ in 0..<1024 {
+            if identity == source.identity { return true }
+            let next = openat(current.value, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else { throw FileOperationFailure.io(errno) }
+            let parent = OwnedFD(next)
+            var info = stat()
+            guard fstat(parent.value, &info) == 0 else { throw FileOperationFailure.io(errno) }
+            let parentIdentity = FileIdentity(info)
+            if identity == parentIdentity {
+                try folder.verifyLocation(); try source.verify()
+                return false
+            }
+            current = parent; identity = parentIdentity
+        }
+        throw FileOperationFailure.changed
+    }
     public static func makeDirectory(in directory: FileOperationItem, name: String) throws -> FileOperationItem {
         guard component(name) else { throw FileOperationFailure.invalidName }
         let parent = try directory.folder()
         try parent.verifyLocation()
         guard mkdirat(parent.fd.value, name, 0o755) == 0 else { throw errno == EEXIST ? FileOperationFailure.exists : FileOperationFailure.io(errno) }
         return try FileOperationItem(directory.url.appendingPathComponent(name), expectedParent: parent.identity)
+    }
+    static func beginClone(in directory: FileOperationItem, name: String) throws -> FileOperationItem {
+        let parent = try directory.folder()
+        var info = stat()
+        if fstatat(parent.fd.value, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { throw GitFailure.destinationExists }
+        guard errno == ENOENT else { throw FileOperationFailure.io(errno) }
+        let staging = ".markfine-clone-" + UUID().uuidString
+        try parent.verifyLocation()
+        guard mkdirat(parent.fd.value, staging, 0o700) == 0 else { throw FileOperationFailure.io(errno) }
+        return try FileOperationItem(directory.url.appendingPathComponent(staging), expectedParent: parent.identity)
+    }
+    static func finishClone(_ stage: FileOperationItem, in directory: FileOperationItem, name: String) throws -> FileOperationItem {
+        let parent = try directory.folder()
+        guard stage.directory, stage.parentIdentity == parent.identity,
+              stage.url.lastPathComponent.hasPrefix(".markfine-clone-") else { throw GitFailure.stale }
+        try stage.verify(); try parent.verifyLocation()
+        guard renameatx_np(parent.fd.value, stage.url.lastPathComponent, parent.fd.value, name, UInt32(RENAME_EXCL)) == 0 else {
+            throw errno == EEXIST ? GitFailure.destinationExists : FileOperationFailure.io(errno)
+        }
+        return try FileOperationItem(directory.url.appendingPathComponent(name), expectedIdentity: stage.identity, expectedParent: parent.identity)
     }
     public static func copyFile(_ source: FileOperationItem, into directory: FileOperationItem, name: String,
                                 replacing: FileOperationItem? = nil) throws -> FileOperationItem {
