@@ -21,7 +21,8 @@
   <div id="external-change-notice" class="external-change-notice" role="status" hidden>
     <span id="external-change-text"></span>
     <button id="reload-external" type="button" data-zh="重新加载外部内容" data-en="Reload External Content">重新加载外部内容</button>
-    <button id="keep-external" type="button" data-zh="保留当前编辑" data-en="Keep Current Edits">保留当前编辑</button>
+    <button id="merge-external" type="button" data-zh="保留两者" data-en="Keep Both">保留两者</button>
+    <button id="keep-external" type="button" data-zh="采用当前编辑并覆盖磁盘" data-en="Use Current Edits and Overwrite Disk">采用当前编辑并覆盖磁盘</button>
   </div>
   <div id="image-policy-notice" class="image-policy-notice" role="status" hidden>
     <span class="image-policy-mark" aria-hidden="true">▧</span><span id="image-policy-text"></span>
@@ -60,6 +61,14 @@
     <section id="recent-panel" class="recent-panel" aria-labelledby="recent-title">
       <div class="recent-main">
         <div id="git-home-clone"></div>
+        <section class="home-open-card" aria-labelledby="home-open-title">
+          <div class="home-open-copy">
+            <span class="home-entry-kicker" data-zh="本地文件" data-en="Local files">本地文件</span>
+            <h2 id="home-open-title" data-zh="打开本地文件或文件夹" data-en="Open a local file or folder">打开本地文件或文件夹</h2>
+            <p data-zh="选择 Markdown 文档或文件夹；属于当前工作区的文档会自动复用工作区。" data-en="Choose a Markdown document or folder. Files in the current workspace reuse that workspace.">选择 Markdown 文档或文件夹；属于当前工作区的文档会自动复用工作区。</p>
+          </div>
+          <button id="home-open-button" class="home-entry-action" type="button" data-zh="打开本地文件或文件夹…" data-en="Open Local File or Folder…">打开本地文件或文件夹…</button>
+        </section>
         <div class="recent-heading"><h1 id="recent-title" data-zh="最近打开" data-en="Recent locations">最近打开</h1><button id="manage-recents" type="button" data-zh="整理" data-en="Manage">整理</button></div>
         <label class="recent-filter"><input id="show-workspace-recents" type="checkbox"><span data-zh="显示从文件夹导航打开的文件" data-en="Show files opened from folders">显示从文件夹导航打开的文件</span></label>
         <div id="recent-actions" class="recent-actions" hidden><button id="select-recents" type="button" data-zh="全选" data-en="Select all">全选</button><button id="remove-recents" type="button" data-zh="移除所选" data-en="Remove selected">移除所选</button><button id="clear-recents" type="button" data-zh="清空" data-en="Clear all">清空</button></div>
@@ -97,6 +106,7 @@
   <dialog id="close-dialog"><div class="dialog-rule"></div><h2 id="close-title"></h2><p data-zh="未保存的更改会在放弃后丢失。" data-en="Discarding will lose your unsaved changes.">未保存的更改会在放弃后丢失。</p><div class="dialog-actions"><button data-choice="discard" data-zh="不保存" data-en="Don't save">不保存</button><span></span><button data-choice="cancel" data-zh="取消" data-en="Cancel" autofocus>取消</button><button data-choice="save" class="primary" data-zh="保存" data-en="Save">保存</button></div></dialog>
   <dialog id="clear-recents-dialog"><div class="dialog-rule"></div><h2 data-zh="清空最近记录？" data-en="Clear recent locations?">清空最近记录？</h2><p data-zh="包括隐藏的文件夹导航记录；不会删除文件或文件夹。" data-en="This includes hidden folder-navigation records. Files and folders are not deleted.">包括隐藏的文件夹导航记录；不会删除文件或文件夹。</p><div class="dialog-actions"><button id="cancel-clear-recents" type="button" data-zh="取消" data-en="Cancel" autofocus>取消</button><button id="confirm-clear-recents" class="primary" type="button" data-zh="清空记录" data-en="Clear records">清空记录</button></div></dialog>
   <dialog id="reload-dialog"><div class="dialog-rule"></div><h2 data-zh="重新加载磁盘内容？" data-en="Reload the file from disk?">重新加载磁盘内容？</h2><p data-zh="当前未保存的修改将被放弃，并清除当前文档的撤销与重做历史。" data-en="Unsaved edits and the document’s undo and redo history will be discarded.">当前未保存的修改将被放弃，并清除当前文档的撤销与重做历史。</p><div class="dialog-actions"><button id="cancel-reload" type="button" data-zh="取消" data-en="Cancel" autofocus>取消</button><button id="confirm-reload" type="button" class="primary" data-zh="重新加载" data-en="Reload">重新加载</button></div></dialog>
+  <dialog id="external-resolution-dialog"><div class="dialog-rule"></div><h2 id="external-resolution-title"></h2><p id="external-resolution-text"></p><div class="dialog-actions"><button id="cancel-external-resolution" type="button" data-zh="取消" data-en="Cancel" autofocus>取消</button><button id="confirm-external-resolution" type="button" class="primary"></button></div></dialog>
   <dialog id="help-dialog" class="help-dialog" data-label-zh="快捷键说明" data-label-en="Keyboard shortcuts"></dialog>
   <div id="copy-feedback" class="copy-feedback" role="status" aria-live="polite" hidden></div>
   <dialog id="git-dialog" class="git-dialog" aria-labelledby="git-dialog-title"><div class="git-dialog-head"><h2 id="git-dialog-title" data-zh="版本控制" data-en="Version Control">版本控制</h2><button id="close-git" type="button" data-label-zh="关闭版本控制" data-label-en="Close version control">×</button></div><div id="git-panel"></div></dialog>

@@ -15,7 +15,7 @@ interface Repository extends GitContext {
   branch: string; tag: string; commit: string; shortCommit: string; operation: string; changesTruncated: boolean;
   upstreamRemote: string; upstreamBranch: string; changes: GitFile[]; references: Reference[]; remotes: Remote[]; history: Commit[];
 }
-type Page = 'changes' | 'history' | 'refs' | 'remotes' | 'clone' | 'conflict';
+type Page = 'changes' | 'history' | 'refs' | 'remotes' | 'conflict';
 type Direction = 'pull' | 'push';
 type RemoteAction = 'fetch' | Direction;
 type Group = 'conflict' | 'staged' | 'modified' | 'untracked';
@@ -73,11 +73,12 @@ export class GitUI {
   private history: Commit[] = [];
   private moreHistory = false;
   private conflict?: Conflict;
-  private panelClone = newClone();
   private homeClone = newClone();
   private lastClone?: CloneResult;
   private message = '';
   private failed = false;
+  private messageTimer?: number;
+  private conflictDrafts = new Map<string, Conflict>();
 
   constructor(private readonly post: Post, private readonly chrome: (state: { root?: string; changes: GitFile[] }) => void,
               private readonly redress: () => void) {
@@ -141,14 +142,14 @@ export class GitUI {
     this.button.setAttribute('aria-label', this.button.title.replaceAll('\n', ', '));
   }
   private keepScope(): boolean {
-    return !!(this.commitText.trim() || this.conflict || this.confirming || this.request);
+    return !!(this.commitText.trim() || this.conflict?.dirty || [...this.conflictDrafts.values()].some(draft => draft.dirty) || this.confirming || this.request);
   }
   private setScope(state?: GitContext): void {
     if (this.scope?.contextID === state?.contextID) { this.scope = state; return; }
     if (this.scope) this.post('gitRetain', { contextID: this.scope.contextID, retain: false });
     this.scope = state;
     if (state) this.post('gitRetain', { contextID: state.contextID, retain: true });
-    this.selected = undefined; this.diff = undefined; this.conflict = undefined;
+    this.selected = undefined; this.diff = undefined; this.conflict = undefined; this.conflictDrafts.clear();
     this.commitText = ''; this.history = []; this.moreHistory = false; this.showFileInfo = false;
   }
   private openPanel(page: Page = 'changes'): void {
@@ -164,7 +165,7 @@ export class GitUI {
   }
   private async closePanel(): Promise<void> {
     if (this.request || this.confirming || this.composing) return;
-    if ((this.commitText.trim() || this.conflict?.dirty) && !await this.confirm(
+    if ((this.commitText.trim() || this.conflict?.dirty || [...this.conflictDrafts.values()].some(draft => draft.dirty)) && !await this.confirm(
       t('放弃 Git 草稿？', 'Discard Git draft?'),
       t('尚未提交的说明或未保存的冲突结果将被放弃。', 'The commit message or unsaved conflict result will be discarded.'),
       t('放弃草稿', 'Discard Draft'))) return;
@@ -221,7 +222,14 @@ export class GitUI {
     return result.ok === true ? result : undefined;
   }
   private show(text: string, failed = false): void {
+    if (this.messageTimer) window.clearTimeout(this.messageTimer);
     this.message = text; this.failed = failed; this.renderPanel(); this.renderHome();
+    if (text && !failed) {
+      this.messageTimer = window.setTimeout(() => {
+        this.messageTimer = undefined;
+        if (!this.request) { this.message = ''; this.renderPanel(); this.renderHome(); }
+      }, 3000);
+    }
   }
   private progress(): HTMLElement {
     const row = node('div', 'git-progress'), job = this.request;
@@ -311,6 +319,10 @@ export class GitUI {
     return items;
   }
   private async fetch(repo: Repository, targetID: string, refs = false, reopen?: Reference['type']): Promise<void> {
+    const target = targetID ? repo.remotes.find(remote => remote.id === targetID)?.name || targetID : t('全部远端', 'All Remotes');
+    if (await this.confirm(t('确认获取远端？', 'Fetch from remote?'),
+      `${target}\n${repo.root}\n${t('只更新远端引用，不修改当前文件。', 'Only remote references will be updated; local files are not changed.')}`,
+      t('获取', 'Fetch')) === null) return;
     if (!reopen && !this.dialog.open) this.openPanel('remotes');
     const result = await this.command(repo, refs ? 'refs' : 'fetch', { targetID });
     if (!result) {
@@ -348,9 +360,15 @@ export class GitUI {
         const answer = await this.confirm(t('另建本地分支？', 'Create a separate local branch?'),
           t(`已有同名本地分支 ${ref.name}。新分支将跟踪 ${ref.remote}/${ref.name}。`, `A local branch named ${ref.name} exists. The new branch will track ${ref.remote}/${ref.name}.`),
           t('另建并切换', 'Create and Switch'), label, () => field.value.trim());
-        if (!answer) return;
+      if (!answer) return;
         name = answer;
       }
+    }
+    if (!detached) {
+      const target = [ref.remote, ref.name].filter(Boolean).join('/') || ref.name;
+      if (await this.confirm(t('确认切换引用？', 'Confirm Reference Switch?'),
+        `${repo.root}\n${target}\n${ref.commit}\n\n${t('当前文档和未提交修改将按现有保护规则处理。', 'Open documents and uncommitted changes remain protected.')}`,
+        t('确认切换', 'Switch')) === null) return;
     }
     if (!this.dialog.open) this.openPanel();
     if (await this.command(repo, 'switch', { targetID: ref.id, name, detached })) {
@@ -396,33 +414,35 @@ export class GitUI {
     const address = node('input'); address.type = 'text'; address.spellcheck = false; address.autocomplete = 'off';
     address.maxLength = 2048; address.placeholder = 'https://example.org/team/notebook.git'; address.value = form.address;
     address.setAttribute('aria-label', t('仓库地址', 'Repository Address')); address.dataset.gitFocus = 'clone-address';
-    const name = node('input'); name.type = 'text'; name.maxLength = 255; name.value = form.name;
-    name.placeholder = t('沿用仓库名', 'Use repository name'); name.dataset.gitFocus = 'clone-name';
-    const nameLabel = node('label', 'git-field'); nameLabel.append(node('span', '', t('子目录名称', 'Folder Name')), name);
     const path = node('p', 'git-clone-path');
     const go = this.act(t('克隆', 'Clone'), () => { void this.clone(form, home); }, { primary: true });
     const row = node('div', 'git-clone-address'); row.append(address, go);
+    const defaultParent = () => (home ? this.current : this.scope)?.documents || t('文稿', 'Documents');
+    const location = node('div', 'git-location-row');
+    const locationLabel = node('span', 'git-location-label');
+    const reset = this.act(t('恢复文稿', 'Use Documents'), () => { form.parent = ''; form.parentID = ''; this.renderHome(); }, { disabled: !!this.request });
+    const choose = this.act(t('更改', 'Change'), () => {
+      void (async () => {
+        const result = await this.command(home ? this.current : this.scope, 'chooseParent');
+        if (result) { form.parent = String(result.path); form.parentID = String(result.parentID); this.renderPanel(); this.renderHome(); }
+      })();
+    }, { disabled: !!this.request });
     const update = () => {
-      const parent = form.parent || (home ? this.current : this.scope)?.documents || t('文稿', 'Documents');
+      const parent = form.parent || defaultParent();
       // This is a text-only preview. Native validation supplies the exact
       // destination before a clone may begin.
       const inferred = /(?:\/|:)([^/?#:\\]+)\/?$/.exec(form.address.trim())?.[1]?.replace(/\.git$/i, '') ?? '';
       const folder = form.name.trim() || (inferred && !/[@\s]/.test(inferred) ? inferred : '…');
       path.textContent = `${parent}/${folder}`;
       go.disabled = !!this.request || !form.address.trim();
+      locationLabel.textContent = parent; locationLabel.title = parent; reset.hidden = !form.parent;
     };
     address.oninput = () => { form.address = address.value; update(); };
-    name.oninput = () => { form.name = name.value; update(); };
     address.onkeydown = event => {
       if (event.key === 'Enter' && !event.isComposing && !this.composing && !go.disabled) { event.preventDefault(); go.click(); }
     };
-    wrapper.append(heading, row, nameLabel, path);
-    if (!home || this.failed) wrapper.append(this.act(t('选择父目录…', 'Choose Destination Folder…'), () => {
-      void (async () => {
-        const result = await this.command(home ? this.current : this.scope, 'chooseParent');
-        if (result) { form.parent = String(result.path); form.parentID = String(result.parentID); this.renderPanel(); this.renderHome(); }
-      })();
-    }, { disabled: !!this.request }));
+    location.append(node('span', '', t('克隆到', 'Clone to')), locationLabel, choose, reset);
+    wrapper.append(heading, row, location, path);
     if (this.lastClone) {
       const completed = node('div', 'git-cloned');
       completed.append(node('span', '', this.lastClone.path), this.act(t('打开已克隆的仓库', 'Open Cloned Repository'), () => {
@@ -475,53 +495,79 @@ export class GitUI {
     const repo = ready(this.scope) ? this.scope : undefined;
     const wrapper = node('div', 'git-panel-content');
     const toolbar = node('header', 'git-panel-toolbar');
-    const name = node('strong', '', repo?.name || t('Git 仓库', 'Git Repository'));
-    name.title = repo?.root ?? this.scope?.start ?? '';
+    const name = node('strong', '', repo?.name || (this.scope?.state === 'uninitialized' ? t('非 Git 工作区', 'Non-Git Workspace') : t('Git 仓库', 'Git Repository')));
+    name.title = '';
     toolbar.append(name);
     const head = repo?.branch || repo?.tag || 'HEAD';
-    if (repo) toolbar.append(node('small', 'git-head-ref', `${middleEllipsis(head, 30)} · ${repo.shortCommit || t('暂无提交', 'No commits')}`));
+    if (repo) {
+      const local = `${middleEllipsis(head, 30)}${repo.shortCommit ? `(${repo.shortCommit})` : ''}`;
+      const reference = repo.upstreamRemote && repo.upstreamBranch ? `${local} → ${repo.upstreamRemote}/${repo.upstreamBranch}` : local;
+      const ref = node('small', 'git-head-ref', reference);
+      ref.title = repo.upstreamRemote && repo.upstreamBranch
+        ? t(`当前引用：${head}\n跟踪上游：${repo.upstreamRemote}/${repo.upstreamBranch}\n本地提交：${repo.shortCommit || '暂无提交'}`,
+            `Current reference: ${head}\nUpstream: ${repo.upstreamRemote}/${repo.upstreamBranch}\nLocal commit: ${repo.shortCommit || 'No commits'}`)
+        : t(`当前引用：${head}\n未设置 upstream\n本地提交：${repo.shortCommit || '暂无提交'}`,
+            `Current reference: ${head}\nNo upstream configured\nLocal commit: ${repo.shortCommit || 'No commits'}`);
+      toolbar.append(ref);
+      const conflicts = repo.changes.filter(file => file.conflict).length;
+      if (conflicts) {
+        const indicator = this.act(`⚠${conflicts}`, () => {
+          const first = repo.changes.find(file => file.conflict);
+          if (first) void this.openConflict(repo, first);
+        }, { title: t(`${conflicts} 个文件存在未解决冲突`, `${conflicts} files have unresolved conflicts`) });
+        indicator.className = 'git-conflict-indicator';
+        toolbar.append(indicator);
+      }
+    }
     const actions = node('details', 'git-repo-actions');
     actions.append(node('summary', '', t('仓库操作', 'Repository Actions')),
       this.act(t('重新探测仓库', 'Detect Repository Again'), () => this.post('gitProbe'), { disabled: !!this.request || !this.scope?.start || this.scope !== this.current }));
-    if (repo) actions.append(this.act(t('在访达中打开', 'Show in Finder'), () => { void this.command(repo, 'reveal'); }, { disabled: !!this.request }),
-      node('p', 'git-root-path', repo.root));
+    if (!repo && this.scope?.state === 'uninitialized') toolbar.append(this.act(t('初始化仓库', 'Initialize Repository'), () => { void this.initialize(); }, { disabled: !!this.request, primary: true }));
+    if (repo) actions.append(this.act(t('在访达中打开', 'Show in Finder'), () => { void this.command(repo, 'reveal'); }, { disabled: !!this.request }));
     toolbar.append(actions); wrapper.append(toolbar);
-    if (repo?.outside) wrapper.append(node('p', 'git-scope-note', t(`当前文档在仓库之外，Git 操作范围：${repo.root}`, `The active document is outside the Git operation scope: ${repo.root}`)));
+    if (repo?.outside) wrapper.append(node('p', 'git-scope-note', t('当前文档不在这个 Git 仓库内。', 'The active document is outside this Git repository.')));
     if (this.scope && this.current && this.scope.contextID !== this.current.contextID) {
       const notice = node('div', 'git-scope-note');
-      notice.append(node('span', '', t(`当前面板仍操作：${repo?.root ?? this.scope.start}`, `This panel is still using: ${repo?.root ?? this.scope.start}`)),
+      notice.append(node('span', '', t('当前面板仍操作另一个 Git 仓库。', 'This panel is still using another Git repository.')),
         this.act(t('切换到当前上下文…', 'Switch to Current Context…'), () => { void this.followCurrent(); }, { disabled: !!this.request }));
       wrapper.append(notice);
     }
     if (!repo) {
-      wrapper.append(node('p', 'git-panel-message', this.scope?.error || get('git-status-label').textContent || 'Git'));
+      wrapper.append(node('p', 'git-panel-message git-nonrepo-message',
+        this.scope?.state === 'uninitialized' ? t('当前工作区不是 Git 仓库', 'The current workspace is not a Git repository') :
+          this.scope?.error || get('git-status-label').textContent || 'Git'));
       const controls = node('div', 'git-panel-actions');
       controls.append(this.act(t('选择 Git 客户端…', 'Choose Git Client…'), () => { void this.command(this.scope, 'chooseClient'); },
         { disabled: !!this.request }));
-      if (this.scope?.state === 'uninitialized') controls.append(this.act(t('初始化仓库…', 'Initialize Repository…'), () => { void this.initialize(); }, { disabled: !!this.request, primary: true }));
-      wrapper.append(controls, this.cloneFields(this.panelClone, false));
+      const disabledNav = node('nav', 'git-panel-nav git-panel-nav-disabled');
+      for (const label of [t('变更', 'Changes'), t('提交历史', 'History'), t('分支与 Tag', 'Branches & Tags'), t('远端', 'Remotes')])
+        disabledNav.append(this.act(label, () => {}, { disabled: true }));
+      wrapper.append(controls, disabledNav, node('p', 'git-panel-message', t('初始化后可以开始跟踪文件变更。', 'Initialize the repository to start tracking file changes.')));
     } else {
+      if (this.page === 'conflict') {
+        const main = node('section', 'git-panel-main git-conflict-mode');
+        this.renderConflict(repo, main);
+        wrapper.append(main);
+        if (this.message || this.request) wrapper.append(this.progress());
+        this.replace(this.root, wrapper);
+        get<HTMLButtonElement>('close-git').disabled = !!this.request;
+        return;
+      }
       const grid = node('div', 'git-panel-grid'), nav = node('nav', 'git-panel-nav'), main = node('section', 'git-panel-main');
       const items: [Page, string, number?][] = [
         ['changes', t('变更', 'Changes'), repo.changes.length], ['history', t('提交历史', 'History')],
-        ['refs', t('分支与 Tag', 'Branches & Tags')], ['remotes', t('远端', 'Remotes'), repo.remotes.length], ['clone', t('克隆仓库', 'Clone Repository')]
+        ['refs', t('分支与 Tag', 'Branches & Tags')], ['remotes', t('远端', 'Remotes'), repo.remotes.length]
       ];
       for (const [page, label, count] of items) {
         const button = this.act(label, () => { void this.navigate(page); }, { disabled: !!this.request });
         if (count !== undefined) button.append(node('small', '', String(count)));
-        if (this.page === page || this.page === 'conflict' && page === 'changes') { button.className = 'active'; button.setAttribute('aria-current', 'page'); }
+         if (this.page === page) { button.className = 'active'; button.setAttribute('aria-current', 'page'); }
         nav.append(button);
       }
-      if (repo.changes.some(file => file.conflict)) nav.append(node('p', 'git-conflict-note', t('请先处理冲突，再提交。', 'Resolve conflicts before committing.')));
-      const upstream = repo.upstreamRemote ? `${repo.upstreamRemote}/${repo.upstreamBranch}` : t('未设置 upstream', 'No upstream configured');
-      const branch = node('div', 'git-branch-card');
-      branch.append(node('small', '', t('当前引用', 'Current Reference')), node('strong', '', head), node('small', '', upstream)); nav.append(branch);
       if (this.page === 'changes') this.renderChanges(repo, main);
       if (this.page === 'history') this.renderHistory(repo, main);
       if (this.page === 'refs') this.renderReferences(repo, main);
       if (this.page === 'remotes') this.renderRemotes(repo, main);
-      if (this.page === 'clone') main.append(this.cloneFields(this.panelClone, false));
-      if (this.page === 'conflict') this.renderConflict(repo, main);
       grid.append(nav, main); wrapper.append(grid);
     }
     if (this.message || this.request) wrapper.append(this.progress());
@@ -555,8 +601,10 @@ export class GitUI {
       if (!files.length) continue;
       const header = node('div', 'git-group-head');
       header.append(node('strong', '', groupName(group)), node('small', '', String(files.length)));
-      if (group === 'modified' || group === 'untracked') header.append(this.act(t('暂存此组', 'Stage Group'), () => { void this.stage(repo, files, true); },
-        { disabled: locked || files.length > 512 || repo.changesTruncated }));
+       if (group === 'modified' || group === 'untracked' || group === 'staged') header.append(this.act(
+         group === 'staged' ? t('取消全部暂存', 'Unstage All') : t('暂存此组', 'Stage Group'),
+         () => { void this.stage(repo, files, group !== 'staged'); },
+         { disabled: locked || files.length > 512 || repo.changesTruncated }));
       list.append(header);
       for (const file of files) {
         const row = node('div', `git-file-row${file === selected && group === selectedGroup ? ' active' : ''}`);
@@ -675,7 +723,11 @@ export class GitUI {
     }
   }
   private renderRemotes(repo: Repository, main: HTMLElement): void {
-    main.append(node('h3', '', t('远端与同步', 'Remotes & Sync')));
+    const heading = node('div', 'git-section-head');
+    heading.append(node('h3', '', t('远端与同步', 'Remotes & Sync')));
+    if (repo.remotes.length) heading.append(this.act(t('获取全部远端', 'Fetch All'), () => { void this.fetch(repo, ''); },
+      { disabled: !!this.request || !repo.remotes.some(remote => remote.canFetch) }));
+    main.append(heading);
     if (!repo.remotes.length) main.append(node('p', '', t('尚未配置远端。', 'No remotes are configured.')));
     for (const remote of repo.remotes) {
       const row = node('section', 'git-remote-card');
@@ -691,13 +743,16 @@ export class GitUI {
       }
       row.append(actions); main.append(row);
     }
-    if (repo.remotes.length) main.append(this.act(t('Fetch 全部远端', 'Fetch All Remotes'), () => { void this.fetch(repo, ''); },
-      { disabled: !!this.request || !repo.remotes.some(remote => remote.canFetch) }));
   }
   private async openConflict(repo: Repository, file: GitFile): Promise<void> {
     if (this.conflict?.path === file.path) { this.page = 'conflict'; this.renderPanel(); return; }
-    if (this.conflict?.dirty && await this.confirm(t('放弃当前冲突草稿？', 'Discard the current conflict draft?'), this.conflict.path,
-      t('放弃并打开', 'Discard and Open')) === null) return;
+    if (this.conflict) {
+      this.conflictDrafts.set(this.conflict.path, this.conflict);
+      const cached = this.conflictDrafts.get(file.path);
+      if (cached) { this.conflict = cached; this.page = 'conflict'; this.renderPanel(); return; }
+      this.clearConflictDraft();
+      return this.openConflict(repo, file);
+    }
     const result = await this.command(repo, 'conflict', { targetID: file.id });
     if (!result) return;
     const blocks = result.blocks as ConflictBlock[];
@@ -706,8 +761,10 @@ export class GitUI {
       sections: result.sections as string[], blocks, currentExists: !!result.currentExists, incomingExists: !!result.incomingExists,
       savedResult, whole: savedResult === undefined ? undefined : 'savedResult', canRebuildBlocks: result.canRebuildBlocks === true,
       choices: blocks.map(() => ({ choice: 'pending', text: '' })), dirty: false, active: 0, showAncestor: false, onlyConflicts: true, undo: [] };
+    this.conflictDrafts.set(this.conflict.path, this.conflict);
     this.page = 'conflict'; this.renderPanel();
   }
+  private clearConflictDraft(): void { this.conflict = undefined; }
   private abortButton(repo: Repository): HTMLButtonElement {
     const rebase = repo.operation === 'rebase';
     const label = rebase ? t('中止变基', 'Abort Rebase') : t('中止合并', 'Abort Merge');
@@ -716,7 +773,7 @@ export class GitUI {
         if (await this.confirm(`${label}？`, t(`${repo.root}\nGit 将尝试恢复操作前的状态，冲突处理结果可能被丢弃。`,
           `${repo.root}\nGit will try to restore the previous state. Conflict resolutions may be discarded.`), label) === null) return;
         if (await this.command(repo, 'abort', { snapshotID: repo.snapshotID })) {
-          this.conflict = undefined; this.diff = undefined; this.page = 'changes';
+          this.conflict = undefined; this.conflictDrafts.clear(); this.diff = undefined; this.page = 'changes';
           this.show(rebase ? t('已中止变基。', 'Rebase aborted.') : t('已中止合并。', 'Merge aborted.'));
         }
       })();
@@ -729,6 +786,22 @@ export class GitUI {
     if (!draft) return;
     const disabled = !!this.request;
     const toolbar = node('div', 'git-merge-toolbar'), fileActions = node('details', 'git-repo-actions');
+    const conflictFiles = repo.changes.filter(file => file.conflict);
+    const currentIndex = Math.max(0, conflictFiles.findIndex(file => file.path === draft.path));
+    const fileSelect = node('select', 'git-conflict-file-select');
+    fileSelect.setAttribute('aria-label', t('冲突文件', 'Conflict file'));
+    conflictFiles.forEach((file, index) => {
+      const option = node('option', '', `${index + 1}/${conflictFiles.length} · ${file.path}`);
+      option.value = file.id; option.selected = file.path === draft.path; fileSelect.append(option);
+    });
+    fileSelect.onchange = () => {
+      const file = conflictFiles.find(item => item.id === fileSelect.value);
+      if (file) void this.openConflict(repo, file);
+    };
+    const moveFile = (delta: number) => {
+      const file = conflictFiles[(currentIndex + delta + conflictFiles.length) % conflictFiles.length];
+      if (file) void this.openConflict(repo, file);
+    };
     fileActions.append(node('summary', '', t('文件操作', 'File Actions')));
     const remember = () => {
       draft.undo.push({ choices: draft.choices.map(choice => ({ ...choice })), whole: draft.whole });
@@ -757,7 +830,13 @@ export class GitUI {
         remember(); draft.whole = undefined; draft.dirty = true; this.renderPanel();
       })();
     }, { disabled }));
-    toolbar.append(this.act(t('‹ 返回变更', '‹ Back to Changes'), () => { this.page = 'changes'; this.renderPanel(); }, { disabled }),
+    toolbar.append(this.act(t('‹ 返回变更', '‹ Back to Changes'), () => {
+      if (this.conflict) this.conflictDrafts.set(this.conflict.path, this.conflict);
+      this.conflict = undefined; this.page = 'changes'; this.renderPanel();
+    }, { disabled }),
+      this.act('‹', () => moveFile(-1), { disabled: conflictFiles.length < 2, title: t('上一个冲突文件', 'Previous conflict file') }),
+      fileSelect,
+      this.act('›', () => moveFile(1), { disabled: conflictFiles.length < 2, title: t('下一个冲突文件', 'Next conflict file') }),
       node('strong', '', draft.path), node('small', '', draft.encoding), fileActions);
     main.append(toolbar);
     const scroll = node('div', 'git-merge-scroll'), controls = node('div', 'git-panel-actions');
@@ -843,6 +922,7 @@ export class GitUI {
     if (!result) return;
     this.diff = undefined;
     if (result.resolved === true) {
+      this.conflictDrafts.delete(draft.path);
       this.conflict = undefined; this.page = 'changes';
       this.show(t('已解决并暂存该文件。', 'File resolved and staged.'));
     } else {

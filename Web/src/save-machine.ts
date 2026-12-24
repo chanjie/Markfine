@@ -48,6 +48,12 @@ export class SaveMachine {
     this.queued = false; this.error = ''; this.state = 'loaded';
     this.revision++; this.changed();
   }
+  acceptExternalBaseline(text: Text, endings: string, encoding: string, separator: string): void {
+    if (this.pending) throw new Error('Cannot update the save baseline during a pending save');
+    this.baseline = text; this.savedLineEndings = endings;
+    this.encoding = encoding; this.lineSeparator = separator;
+    this.error = ''; this.state = 'loaded'; this.queued = false; this.changed();
+  }
   requestSave(): void {
     if (this.pending) { this.queued = true; this.changed(); return; }
     const requestID = this.makeID(), text = this.current, revision = this.revision;

@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var reloading: Set<String> = []
     private var keptExternal: Set<String> = []
     private var externalNotices: [String: String] = [:]
+    private var externalCandidates: [String: FileDocumentReload] = [:]
     private var fileOperationLocks: Set<String> = []
     private var activeFileOperation: String?
     private var fileRequests: Set<String> = []
@@ -85,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var temporaryImageAccess: [String: TemporaryImageAccess] = [:]
     private var imageRevisions: [String: String] = [:]
     private var activeImageRoot: WorkspaceImageRoot?
+    private var activeWorkspaceGeneration: String?
     private lazy var git = GitController(host: self, settings: settings)
     private var gitDocumentLock: (operation: String, ids: Set<String>)?
     private var showingHome = true
@@ -805,10 +807,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return
             }
             guard documents[id] == metadata, closeRequest == nil, let state = states[id] else { return }
+            externalCandidates[id] = candidate
             if !manual { revision = state.revision }
             let changed = settings.text("检测到外部变更。磁盘版本与当前文档存在差异。", "External changes detected. The on-disk version differs from this document.")
             if !candidate.contentChanged && !manual && !saving.contains(id) && !fileOperationLocks.contains(id) {
                 documents[id] = try await store.acceptExternal(candidate)
+                externalCandidates[id] = nil
                 if !keptExternal.contains(id) { externalNotice(id, "") }
                 return
             }
@@ -827,6 +831,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if accepted {
                 let refreshed = try await store.acceptExternal(candidate)
                 documents[id] = refreshed; keptExternal.remove(id); externalNotice(id, "")
+                externalCandidates[id] = nil
                 if refreshed.isMarkdown { refreshImagePolicies(id) }
                 updateWindowTitle()
                 // Check once more after the handshake in case the file changed
@@ -842,6 +847,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let message = settings.text("无法读取磁盘版本，当前文档已保留：", "Unable to read the disk version. Current document retained: ") + l(String(describing: error))
             externalNotice(id, message)
             if manual { notice(message) }
+        }
+    }
+    private func resolveExternal(_ command: [String: Any]) async {
+        let id = command["documentID"] as! String, requestID = command["requestID"] as! String
+        let action = command["action"] as! String
+        var reply: [String: Any] = ["kind": "externalResolution", "documentID": id, "requestID": requestID, "action": action, "outcome": "failure"]
+        guard let candidate = externalCandidates[id], documents[id] != nil else {
+            reply["error"] = settings.text("外部版本已过期，请重新检查磁盘。", "The external version is stale. Check the disk again."); emit(reply); return
+        }
+        do {
+            let accepted = try await store.acceptExternal(candidate)
+            documents[id] = accepted; externalCandidates[id] = nil; keptExternal.remove(id); externalNotice(id, "")
+            if accepted.isMarkdown { refreshImagePolicies(id) }
+            reply["outcome"] = "success"; reply["markdown"] = candidate.markdown; reply["encoding"] = candidate.document.encoding
+            updateWindowTitle(); refreshDocumentWatches(); emit(reply)
+        } catch {
+            reply["error"] = l(String(describing: error)); emit(reply)
         }
     }
     private func createDocument() async {
@@ -937,6 +959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 guard !workspaceMutationExecuting else { throw WorkspaceFailure.stale }
                 latestWorkspaceRequest = nil
                 let snapshot = try await workspace.open(url)
+                activeWorkspaceGeneration = snapshot.generation
                 let root = await workspace.imageRoot()
                 if activeImageRoot?.identity != root?.identity || activeImageRoot?.root != root?.root {
                     activeImageRoot = root; refreshImagePolicies()
@@ -951,9 +974,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return showFolder
             }
             guard !clonedFolder, values.isRegularFile == true, values.isPackage != true else { throw WorkspaceFailure.unavailable }
-            do {
-                let loaded = try await store.open(url, expectedIdentity: workspaceEntry?.identity, expectedLink: expectedLink, reportUnsupported: true)
-                if let entry = workspaceEntry {
+             var effectiveWorkspaceEntry = workspaceEntry
+             if effectiveWorkspaceEntry == nil, let root = activeImageRoot?.root, let generation = activeWorkspaceGeneration,
+                url.path.hasPrefix(root.path == "/" ? "/" : root.path + "/") {
+                 if let item = try? FileOperationItem(url),
+                    let route = try? await workspace.route(to: WorkspaceFileSelection(url: url, identity: item.identity),
+                                                          generation: generation, showAll: true, reveal: false) {
+                     effectiveWorkspaceEntry = (route.entryID, generation, item.identity)
+                 }
+             }
+             do {
+                 let loaded = try await store.open(url, expectedIdentity: effectiveWorkspaceEntry?.identity, expectedLink: expectedLink, reportUnsupported: true)
+                 if let entry = effectiveWorkspaceEntry {
                     do {
                         guard let identity = loaded.document.identity else { throw WorkspaceFailure.stale }
                         try await workspace.verifyFile(entry.id, generation: entry.generation, identity: identity)
@@ -977,7 +1009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if existing != nil { _ = try await deliver(["kind": "activate", "documentID": id, "openRequestID": requestID]) }
                 else { _ = try await deliver(["kind": "load", "documentID": id, "title": unsupported.url.lastPathComponent, "path": unsupported.url.path, "markdown": "", "unsupported": true, "preview": true, "openRequestID": requestID]) }
             }
-            recent.note(url, fromWorkspace: workspaceEntry != nil); updateRecentMenu()
+            recent.note(url, fromWorkspace: effectiveWorkspaceEntry != nil); updateRecentMenu()
             return true
         } catch {
             record("locationOpenFailure", error)
@@ -1255,12 +1287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                     "Paste: \(report.completed.count) completed, \(report.skipped.count) skipped, \(report.failures.count) failed.")
         notice(summary + (report.failures.isEmpty ? "" : "\n" + report.failures.prefix(8).joined(separator: "\n")), autoDismiss: report.failures.isEmpty && !report.stopped)
     }
-    private func chooseOpen() async {
+    private func chooseOpen(localOnly: Bool = false) async {
         guard let window, closeRequest == nil else { return }
         opening += 1; defer { opening -= 1 }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, .plainText]
-        panel.allowsOtherFileTypes = true; panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = localOnly ? [UTType(filenameExtension: "md") ?? .plainText] : [UTType(filenameExtension: "md") ?? .plainText, .plainText]
+        panel.allowsOtherFileTypes = !localOnly; panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = !localOnly
         let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
             panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
         }
@@ -1679,6 +1711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 Task { @MainActor in do { try await initializeEditor() } catch { fail("initializeFailure", error) } }
             case "new": Task { @MainActor in await createDocument() }
             case "open": Task { @MainActor in await chooseOpen() }
+            case "openLocal": Task { @MainActor in await chooseOpen(localOnly: true) }
             case "openRecent": if let url = recentIDs[command["entryID"] as! String] { openRecent(url) }
             case "home", "folderPage":
                 latestWorkspaceRequest = nil; latestLinkSourceID = nil; homeRevision = UUID()
@@ -1755,6 +1788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "refreshDocument":
                 Task { @MainActor in await checkExternal(command["documentID"] as! String, manual: true,
                     expectedRevision: command["revision"] as? Int, discard: command["discard"] as? Bool == true) }
+            case "externalResolution": Task { @MainActor in await resolveExternal(command) }
             case "keepExternal":
                 let id = command["documentID"] as! String
                 if externalNotices[id] != nil { keptExternal.insert(id) }

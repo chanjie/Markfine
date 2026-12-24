@@ -1,5 +1,5 @@
 import './offline-policy';
-import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Text, type TransactionSpec } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, Text, Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { markdownSourceHighlighting } from './markdown-source-highlighting';
@@ -75,6 +75,83 @@ const transport = (body: Record<string, unknown>): void => {
 };
 const byID = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const externalReload = Annotation.define<boolean>();
+
+interface MergeEdit { from: number; to: number; lines: string[] }
+interface MergeCluster { from: number; to: number; local: MergeEdit[]; disk: MergeEdit[] }
+
+function lineEdits(base: string[], variant: string[]): MergeEdit[] {
+  if (base.join('\n') === variant.join('\n')) return [];
+  const cells = (base.length + 1) * (variant.length + 1);
+  if (cells > 1_500_000) {
+    let prefix = 0;
+    while (prefix < base.length && prefix < variant.length && base[prefix] === variant[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < base.length - prefix && suffix < variant.length - prefix &&
+      base[base.length - suffix - 1] === variant[variant.length - suffix - 1]) suffix++;
+    return [{ from: prefix, to: base.length - suffix, lines: variant.slice(prefix, variant.length - suffix) }];
+  }
+  const width = variant.length + 1, table = new Uint32Array(cells);
+  for (let i = 1; i <= base.length; i++) {
+    for (let j = 1; j <= variant.length; j++) {
+      table[i * width + j] = base[i - 1] === variant[j - 1]
+        ? table[(i - 1) * width + j - 1] + 1
+        : Math.max(table[(i - 1) * width + j], table[i * width + j - 1]);
+    }
+  }
+  const matches: [number, number][] = [];
+  let i = base.length, j = variant.length;
+  while (i > 0 && j > 0) {
+    if (base[i - 1] === variant[j - 1]) { matches.push([i - 1, j - 1]); i--; j--; }
+    else if (table[(i - 1) * width + j] >= table[i * width + j - 1]) i--;
+    else j--;
+  }
+  matches.reverse();
+  const edits: MergeEdit[] = []; let from = 0, variantFrom = 0;
+  for (const [baseAt, variantAt] of matches) {
+    if (from < baseAt || variantFrom < variantAt) edits.push({ from, to: baseAt, lines: variant.slice(variantFrom, variantAt) });
+    from = baseAt + 1; variantFrom = variantAt + 1;
+  }
+  if (from < base.length || variantFrom < variant.length) edits.push({ from, to: base.length, lines: variant.slice(variantFrom) });
+  return edits;
+}
+
+function mergeExternalText(baseText: string, localText: string, diskText: string): string {
+  if (localText === baseText) return diskText;
+  if (diskText === baseText) return localText;
+  const base = baseText.split('\n'), local = localText.split('\n'), disk = diskText.split('\n');
+  const localEdits = lineEdits(base, local), diskEdits = lineEdits(base, disk);
+  const clusters: MergeCluster[] = [];
+  const all = [...localEdits.map(edit => ({ edit, side: 'local' as const })), ...diskEdits.map(edit => ({ edit, side: 'disk' as const }))]
+    .sort((a, b) => a.edit.from - b.edit.from || a.edit.to - b.edit.to);
+  for (const entry of all) {
+    const current = clusters.at(-1);
+    if (!current || entry.edit.from > current.to) {
+      clusters.push({ from: entry.edit.from, to: entry.edit.to, local: entry.side === 'local' ? [entry.edit] : [], disk: entry.side === 'disk' ? [entry.edit] : [] });
+    } else {
+      current.to = Math.max(current.to, entry.edit.to);
+      current[entry.side].push(entry.edit);
+    }
+  }
+  const apply = (edits: MergeEdit[], from: number, to: number): string[] => {
+    const result: string[] = []; let cursor = from;
+    for (const edit of edits) {
+      result.push(...base.slice(cursor, edit.from), ...edit.lines); cursor = edit.to;
+    }
+    result.push(...base.slice(cursor, to)); return result;
+  };
+  const output: string[] = []; let cursor = 0;
+  for (const cluster of clusters) {
+    output.push(...base.slice(cursor, cluster.from));
+    const local = apply(cluster.local, cluster.from, cluster.to), incoming = apply(cluster.disk, cluster.from, cluster.to);
+    if (!cluster.local.length) output.push(...incoming);
+    else if (!cluster.disk.length) output.push(...local);
+    else if (local.join('\n') === incoming.join('\n')) output.push(...local);
+    else output.push('<<<<<<< 当前编辑', ...local, '=======', ...incoming, '>>>>>>> 磁盘版本');
+    cursor = cluster.to;
+  }
+  output.push(...base.slice(cursor));
+  return output.join('\n');
+}
 
 export class EditorApplication {
   readonly documents = new Map<string, EditorDocument>();
@@ -215,6 +292,7 @@ export class EditorApplication {
     });
     byID<HTMLInputElement>('show-workspace-recents').onchange = event => { const value = (event.target as HTMLInputElement).checked; this.applyPreferences({ showWorkspaceRecents: value }); this.persistPreference('showWorkspaceRecents', value); };
     byID('show-home').onclick = () => this.showHome();
+    byID('home-open-button').onclick = () => this.post('openLocal');
     byID('manage-recents').onclick = () => { this.managingRecents = !this.managingRecents; this.selectedRecents.clear(); this.renderRecent(this.recentItems); };
     byID('select-recents').onclick = () => {
       this.selectedRecents = this.selectedRecents.size === this.recentItems.length ? new Set() : new Set(this.recentItems.map(item => item.id));
@@ -359,7 +437,7 @@ export class EditorApplication {
       if (this.active?.textFile) return;
       const link = event.target.closest<HTMLElement>('[data-link-href],a[href]');
       if (link?.tagName === 'A') event.preventDefault();
-      if (event.button !== 0 || !event.metaKey) return;
+       if (event.button !== 0 || !event.metaKey) return;
       const position = !link && this.sourceEditing && this.view?.contentDOM.contains(event.target) ? this.view.posAtCoords({ x: event.clientX, y: event.clientY }) : null;
       const href = link?.dataset.linkHref ?? link?.getAttribute('href') ??
         (position !== null && this.view ? sourceLinkTarget(this.view.state, position, this.view.state.field(referenceIndex).context) : null);
@@ -370,7 +448,24 @@ export class EditorApplication {
         const requestID = newID(); this.latestOpenRequest = requestID; this.openRequests.clear(); this.openRequests.set(requestID, { pin: true, link: true });
         this.post('openLink', { documentID: this.activeID, href, requestID });
       }
-    }, true);
+     }, true);
+    let readerLinkHover: HTMLElement | undefined;
+    const updateReaderLinkCursor = (event: KeyboardEvent | PointerEvent) => {
+      if (!this.reading) return;
+      const target = event instanceof PointerEvent
+        ? event.target instanceof Element ? event.target.closest<HTMLElement>('#reader a[href]') ?? undefined : undefined
+        : readerLinkHover;
+      if (event instanceof PointerEvent) readerLinkHover = target;
+      document.querySelectorAll<HTMLElement>('#reader a[data-command-hover]').forEach(link => {
+        if (link !== target) { link.removeAttribute('data-command-hover'); link.style.cursor = ''; }
+      });
+      if (target && event.metaKey) {
+        target.setAttribute('data-command-hover', 'true'); target.style.cursor = 'pointer';
+      }
+    };
+    byID('reader').addEventListener('pointermove', updateReaderLinkCursor);
+    document.addEventListener('keydown', event => { if (event.metaKey) updateReaderLinkCursor(event); });
+    document.addEventListener('keyup', event => { if (!event.metaKey) document.querySelectorAll<HTMLElement>('#reader a[data-command-hover]').forEach(link => { link.removeAttribute('data-command-hover'); link.style.cursor = ''; }); });
     byID('reader').addEventListener('scroll', () => this.updateReadingOutline());
     byID('reader').addEventListener('copy', event => { if (!this.active?.textFile) return; const text = this.readerSelection(); if (text) { event.preventDefault(); void this.copyContent(undefined, false, text, true); } });
     byID('tab-strip').ondblclick = event => { if (!this.reading && event.target instanceof Element && !event.target.closest('button,.tab')) this.command('new'); };
@@ -379,10 +474,8 @@ export class EditorApplication {
     byID('editor').addEventListener('table-copy-request',event=>{void this.copyContent(undefined,!!(event as CustomEvent<{cut:boolean}>).detail.cut);});
     byID('dismiss-notice').onclick = () => this.setNotice('');
     byID('reload-external').onclick = () => { if (this.active) this.refreshFromDisk(this.active); };
-    byID('keep-external').onclick = () => {
-      const item = this.active; if (!item?.externalStatus) return;
-      item.keepExternal = true; this.post('keepExternal', { documentID: item.id }); this.renderChrome();
-    };
+    byID('keep-external').onclick = () => this.requestExternalResolution('overwrite');
+    byID('merge-external').onclick = () => this.requestExternalResolution('merge');
     byID('dismiss-image-policy').onclick = () => { this.dismissedImageNotices.add(this.activeID); this.updateImagePolicyNotice(); };
     byID('load-local-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('local'); };
     byID('load-remote-images').onclick = event => { if (event.isTrusted) this.requestImageAccess('remote'); };
@@ -448,6 +541,27 @@ export class EditorApplication {
     window.addEventListener('unhandledrejection', event => { this.errors.push(String(event.reason)); this.diagnostic('unhandledRejection'); });
     window.addEventListener('markfine-offline-blocked', () => this.diagnostic('blockedNetwork'));
     renderEmptyState();
+  }
+  private requestExternalResolution(action: 'overwrite' | 'merge'): void {
+    const item = this.active; if (!item?.externalStatus) return;
+    const dialog = byID<HTMLDialogElement>('external-resolution-dialog');
+    const title = byID('external-resolution-title'), text = byID('external-resolution-text');
+    const confirm = byID<HTMLButtonElement>('confirm-external-resolution');
+    title.textContent = action === 'merge' ? t('合并两个版本？', 'Merge both versions?') : t('覆盖磁盘版本？', 'Overwrite the disk version?');
+    text.textContent = action === 'merge'
+      ? t('不重叠的修改会自动合并；重叠部分会保留双方并插入冲突标记。', 'Non-overlapping edits will be merged. Overlapping edits will keep both sides with conflict markers.')
+      : t('将用当前编辑覆盖磁盘上的新版本，不合并两边内容。', 'Your current edits will overwrite the newer disk version without merging.');
+    confirm.textContent = action === 'merge' ? t('合并并继续', 'Merge and Continue') : t('采用当前编辑', 'Use Current Edits');
+    const finish = (accept: boolean) => {
+      dialog.close(); dialog.onclick = null; dialog.oncancel = null;
+      if (accept && this.active === item) this.post('externalResolution', { documentID: item.id, requestID: newID(), action });
+    };
+    dialog.onclick = event => {
+      if (event.target === confirm) finish(true);
+      else if ((event.target as Element).id === 'cancel-external-resolution') finish(false);
+    };
+    dialog.oncancel = event => { event.preventDefault(); finish(false); };
+    dialog.showModal(); confirm.focus({ preventScroll: true });
   }
   post(kind: string, fields: Record<string, unknown> = {}): void {
     const { protocolVersion, sessionID, capability } = context;
@@ -1600,9 +1714,10 @@ export class EditorApplication {
     byID('paste-progress').hidden = !this.pasteJob;
     if (this.pasteJob) byID('paste-label').textContent = this.pasteJob.failure??`${this.pasteJob.cancelRequested ? t('正在取消', 'Cancelling') : t('正在粘贴图片', 'Pasting image')}… · ${this.documents.get(this.pasteJob.documentID)?.title ?? ''}`;
     byID('retry-paste').hidden=byID('local-paste').hidden=!this.pasteJob?.failure;
-    const labels = { loaded: '已打开', saving: '正在保存 · 可以继续输入', saved: '已保存', failure: '保存失败 · 编辑已保留', cancelled: '保存已取消', conflict: '检测到外部变更 · 未覆盖', unconfirmed: '保存结果未确认 · 请保留文档' };
-    const english = { loaded: 'Opened', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
-    byID('status').textContent = item ? item.saves.error || `${t(labels[item.saves.state], english[item.saves.state])}${item.saves.dirty ? t(' · 有未保存修改', ' · Unsaved changes') : ''}${item.savedAt ? ' · ' + formatTimestamp(item.savedAt, this.preferences.timeZone) : ''}` : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
+    const labels = { loaded: '', saving: '正在保存 · 可以继续输入', saved: '已保存', failure: '保存失败 · 编辑已保留', cancelled: '保存已取消', conflict: '检测到外部变更 · 未覆盖', unconfirmed: '保存结果未确认 · 请保留文档' };
+    const english = { loaded: '', saving: 'Saving · You can keep typing', saved: 'Saved', failure: 'Save failed · Edits retained', cancelled: 'Save cancelled', conflict: 'External changes detected · Not overwritten', unconfirmed: 'Save unconfirmed · Keep this document open' };
+    const status = item ? item.saves.error || t(labels[item.saves.state], english[item.saves.state]) : t('创建或打开 Markdown 文档', 'Create or open a Markdown document');
+    byID('status').textContent = [status, item?.saves.dirty ? t('有未保存修改', 'Unsaved changes') : '', item?.savedAt ? formatTimestamp(item.savedAt, this.preferences.timeZone) : ''].filter(Boolean).join(' · ');
     this.updateCount(); this.renderOutline(); this.scheduleHint(); this.updateImagePolicyNotice();
   }
   private renderModeControls(item: EditorDocument | undefined): void {
@@ -1689,6 +1804,21 @@ export class EditorApplication {
     else if (kind === 'externalStatus') {
       const item = this.documents.get(String(message.documentID));
       if (item) { item.externalStatus = typeof message.text === 'string' && message.text ? message.text : undefined; this.renderChrome(); }
+    }
+    else if (kind === 'externalResolution') {
+      const item = this.documents.get(String(message.documentID));
+      if (!item || message.outcome !== 'success' || typeof message.markdown !== 'string' || typeof message.encoding !== 'string') return false;
+      const disk = message.markdown.replace(/\r\n?/g, '\n'), base = item.saves.baseline.toString(), local = item.state.doc.toString();
+      const endings = sourceLineEndings(message.markdown);
+      item.saves.acceptExternalBaseline(Text.of(disk.split('\n')), endings.key, message.encoding, endings.preferred);
+      if (message.action === 'merge') {
+        const merged = mergeExternalText(base, local, disk);
+        const changes = item.state.changes({ from: 0, to: item.state.doc.length, insert: merged });
+        this.edit(item.id, { changes, selection: item.state.selection.map(changes) });
+      } else {
+        item.saves.requestSave();
+      }
+      item.externalStatus = undefined; item.keepExternal = false; this.renderChrome();
     }
     else if (kind === 'fileOperationLock') {
       const id = String(message.operationID), targets = message.documents as { documentID: string; revision: number }[];

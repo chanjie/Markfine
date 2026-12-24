@@ -25,7 +25,7 @@ public struct BridgeGate {
         let common: Set<String> = ["protocolVersion", "sessionID", "capability", "kind"]
         let fields: Set<String>
         switch kind {
-        case "ready", "new", "open", "loadMermaid", "closeEmptyWindow", "clearRecent", "home", "folderPage", "openImageSettings": fields = []
+        case "ready", "new", "open", "openLocal", "loadMermaid", "closeEmptyWindow", "clearRecent", "home", "folderPage", "openImageSettings": fields = []
         case "loadImages": fields = ["documentID", "scope", "sources"]
         case "workspaceChildren": fields = ["folderID", "generation", "showAll", "requestID"]
         case "workspaceMetadata": fields = ["entryIDs", "generation", "requestID"]
@@ -71,6 +71,7 @@ public struct BridgeGate {
         case "activeDocument": fields = ["documentID"]
         case "refreshDocument": fields = ["documentID", "requestID", "revision", "discard"]
         case "keepExternal": fields = ["documentID"]
+        case "externalResolution": fields = ["documentID", "requestID", "action"]
         case "save": fields = ["documentID", "requestID", "revision", "snapshot"]
         case "closeDocument": fields = ["documentID", "requestID", "revision"]
         case "closeAllResult": fields = ["requestID", "permitted", "documents"]
@@ -113,6 +114,7 @@ public struct BridgeGate {
         if kind == "state", !(boolean(object["dirty"]) && boolean(object["pending"])) { throw BridgeFailure.malformed }
         if kind == "readingMode", !boolean(object["enabled"]) { throw BridgeFailure.malformed }
         if kind == "refreshDocument", !boolean(object["discard"]) { throw BridgeFailure.malformed }
+        if kind == "externalResolution", !["overwrite", "merge"].contains(object["action"] as? String ?? "") { throw BridgeFailure.malformed }
         if kind == "copyFragment" {
             guard boolean(object["raw"]), let markdown = object["markdown"] as? String, markdown.utf8.count <= 8 * 1_048_576,
                   let snapshot = object["snapshot"] as? [String: Any], Set(snapshot.keys) == ["html", "resources", "imageBindings"],
