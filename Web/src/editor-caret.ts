@@ -41,7 +41,6 @@ function caretRect(view: EditorView): DOMRect | undefined {
   const { node } = view.domAtPos(head, side);
   const element = node instanceof Element ? node : node.parentElement;
   const line = element?.closest('.cm-line');
-  if (line?.classList.contains('image-source-collapsed')) return;
   const belongs = !!line && view.contentDOM.contains(line) && line.closest('.cm-content') === view.contentDOM;
   const height = parseFloat(getComputedStyle(belongs ? line! : view.contentDOM).lineHeight) * view.scaleY || view.defaultLineHeight;
   const content = view.contentDOM.getBoundingClientRect();

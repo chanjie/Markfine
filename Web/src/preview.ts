@@ -429,19 +429,24 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     // Keep image decorations in the height map after they leave the source
     // viewport. CodeMirror still creates image DOM only for visible ranges.
     const source = state.sliceDoc(image.from, image.to);
+    const revealed = state.field(revealedImage);
+    const showingSource = revealed?.from === image.from && revealed.to === image.to;
+    const widget = new BlockWidget(source, image.from, documentID, index.context, hydrate,
+      focusClass(image.from, image.to), imageHeights, imageURL(source, index.context), measured);
+    const first = state.doc.lineAt(image.from), last = state.doc.lineAt(image.to);
+    if (!showingSource && first.from === image.from && last.to === image.to) {
+      // Cover both boundaries of the source line so CodeMirror does not
+      // retain an empty text block. The actual line breaks remain outside it.
+      result.push(Decoration.replace({ widget, block: true }).range(image.from, image.to));
+      continue;
+    }
     // The preview is a block, potentially taller than the viewport. An inline
     // widget is virtualized with its source line, so approaching it from below
     // can replace the visible bottom of a tall image with its top. Give
     // CodeMirror a real block in its height map instead.
-    result.push(Decoration.widget({ widget: new BlockWidget(source, image.from, documentID, index.context, hydrate,
-      focusClass(image.from, image.to), imageHeights, imageURL(source, index.context), measured), block: true, side: -1 }).range(image.to));
-    const revealed = state.field(revealedImage);
-    if (revealed?.from === image.from && revealed.to === image.to) mark(image.from, image.to, 'image-reference');
-    else {
-      result.push(Decoration.replace({ inclusive: false }).range(image.from, image.to));
-      const first = state.doc.lineAt(image.from), last = state.doc.lineAt(image.to);
-      if (first.from === image.from && last.to === image.to) lineClass(first.from, last.to, 'image-source-collapsed');
-    }
+    result.push(Decoration.widget({ widget, block: true, side: -1 }).range(image.to));
+    if (showingSource) mark(image.from, image.to, 'image-reference');
+    else result.push(Decoration.replace({ inclusive: false }).range(image.from, image.to));
   }
   // Virtual height changes can move the viewport away from a focused child
   // editor. Retain only its active table decoration so the existing cell DOM

@@ -66,8 +66,6 @@ main { position:relative; min-height:0; min-width:0; flex:1; overflow:hidden; }#
 #editor .image-preview-block>p { line-height:0; margin:0; }
 #editor .image-preview-block :is(img[data-image-source],.image-placeholder[data-image-source]) { cursor:text; }
 #editor .image-preview-block .image-placeholder code { display:none; }
-#editor .cm-content > .cm-line.image-source-collapsed { padding-block:0; min-height:0; font-size:0; line-height:0; }
-#editor .cm-content > .cm-line.image-source-collapsed::before { display:none; }
 @keyframes editor-caret-blink { 50% { opacity:0; } }
 @keyframes editor-caret-blink-reset { 50% { opacity:0; } }
 @media(prefers-reduced-motion:reduce) { #editor .editor-caret-layer { animation-duration:0s!important; } }
