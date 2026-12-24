@@ -69,6 +69,18 @@ export function preserveContextSelection(actions: (target: Element, x: number, y
     // Repair synchronously if WebKit has already moved the native selection.
     repair();
   }, true);
+  // A macOS Control-click can emit a regular click after contextmenu. Consume
+  // that click in the protected area so a heading, tab or file cannot also
+  // activate. Ordinary pointerdown/keydown clears the gesture before its click.
+  const preventContextActivation = (event: MouseEvent) => {
+    const target = contextTarget(event);
+    const sameGesture = gesture && (target === gesture.target || !!target &&
+      (target.contains(gesture.target) || gesture.target.contains(target) ||
+        event.detail > 0 && Math.abs(event.clientX - gesture.x) <= 2 && Math.abs(event.clientY - gesture.y) <= 2));
+    if (!target || !(isContextGesture(event) || sameGesture)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+  };
+  for (const type of ['click', 'dblclick', 'auxclick'] as const) document.addEventListener(type, preventContextActivation, true);
   for (const type of ['keydown', 'beforeinput', 'compositionstart', 'pointercancel', 'wheel'])
     document.addEventListener(type, clear, { capture: true, passive: true });
   window.addEventListener('blur', clear);

@@ -5,7 +5,7 @@ import { safeLink } from './links';
 import { t } from './localization';
 import { highlightCode } from './code-highlighting';
 import { imageLabel } from './image-syntax';
-import { decodeHTMLEntities, inlineHTMLGroups, staticHTMLBlock, type StaticTag, type StaticHTMLPart } from './html-policy';
+import { decodeHTMLEntities, inlineHTMLGroups, projectHTMLText, staticHTMLBlock, type StaticTag, type StaticHTMLPart } from './html-policy';
 import { listBullet } from './list-bullets';
 export { validateDiagram } from './diagrams';
 
@@ -244,10 +244,9 @@ export function serializeHTMLBlock(parts: readonly StaticHTMLPart[], env: HTMLRe
   const html = parts.map(part => {
     if (part.kind === 'tag') return serializeStaticTag(part.tag, env);
     if (part.kind === 'comment') return env.hideComments ? '' : `<span class="markdown-comment">${escape(part.text)}</span>`;
-    const text = decodedHTMLText(part.text);
-    if (!mapSource || !text.trim()) return escape(text);
-    const segments = [[0, text.length, part.from, part.from + part.text.length, text === part.text ? 0 : 1]];
-    return `<span data-source-segments="${escape(JSON.stringify(segments))}">${escape(text)}</span>`;
+    if (!mapSource || !part.text.trim()) return escape(decodedHTMLText(part.text));
+    const { text, segments } = projectHTMLText(part.text, part.from, decode);
+    return mappedText(escape(text), { spikeSegments: segments });
   }).join('');
   return `<div class="safe-html-block" data-source-line="${sourceLine}">${html}</div>\n`;
 }

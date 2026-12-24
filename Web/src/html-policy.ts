@@ -1,4 +1,5 @@
 import { safeLink } from './links';
+import type { SourceSegment } from './source-projection';
 
 type DecodeEntity = (reference: string) => string;
 const phrasing = new Set('span strong b em i u s del ins mark small sub sup kbd samp var q abbr ruby rt rp br a img'.split(' '));
@@ -23,6 +24,29 @@ export function decodeHTMLEntities(text: string, decode: DecodeEntity): string {
   // The existing entity decoder is applied to references only. Markdown
   // backslash escapes have no special meaning in HTML attributes or raw text.
   return text.replace(entity, value => decode(value));
+}
+export function projectHTMLText(source: string, from: number, decode: DecodeEntity): { text: string; segments: SourceSegment[] } {
+  const segments: SourceSegment[] = [];
+  let raw = 0, display = 0;
+  const literal = (end: number) => {
+    if (end > raw) {
+      const next = display + end - raw;
+      segments.push([display, next, from + raw, from + end, 0]);
+      display = next;
+    }
+  };
+  const text = source.replace(entity, (reference: string, start: number) => {
+    const decoded = decode(reference);
+    if (decoded === reference) return reference;
+    literal(start);
+    raw = start + reference.length;
+    const end = display + decoded.length;
+    segments.push([display, end, from + start, from + raw, 1]);
+    display = end;
+    return decoded;
+  });
+  literal(source.length);
+  return { text, segments };
 }
 
 function dimension(value: string, unitRanges: Record<string, readonly [number, number]>): boolean {
