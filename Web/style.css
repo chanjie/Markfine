@@ -149,8 +149,8 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-repo-actions :is(button,p) { display:block; max-width:28ch; text-align:left; overflow-wrap:anywhere; }
 .git-panel-main h3 { margin:0 0 7px; font-size:13px; }
 .git-section-head h3 { flex:1; margin:0; }
-.git-changes-columns { display:grid; grid-template-columns:minmax(145px,32%) minmax(0,1fr); gap:8px; min-height:220px; }
-.git-file-list,.git-diff-pane { min-width:0; border:1px solid var(--line); border-radius:6px; padding:8px; overflow:auto; max-height:390px; }
+.git-changes-columns { display:grid; grid-template-columns:minmax(145px,32%) minmax(0,1fr); gap:8px; flex:1; min-height:220px; }
+.git-file-list,.git-diff-pane { min-width:0; border:1px solid var(--line); border-radius:6px; padding:8px; overflow:auto; max-height:none; }
 .git-group-head { display:flex; align-items:center; gap:6px; margin-top:7px; color:var(--muted); font-size:11px; }
 .git-group-head button { margin-left:auto; padding:3px 4px; }
 .git-file-row { display:flex; align-items:center; }
