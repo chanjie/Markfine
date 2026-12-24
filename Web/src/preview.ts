@@ -227,7 +227,10 @@ class BlockWidget extends WidgetType {
     element.classList.add('source-line-number');
     const node = view.state.field(referenceIndex).tree.topNode.childAfter(this.from);
     const syntax = node && node.from >= this.from && node.to <= this.from + this.source.length ? { node, from: this.from } : undefined;
-    element.innerHTML = renderBlock(this.source, this.documentID, this.context, syntax, false, true);
+    const html = renderBlock(this.source, this.documentID, this.context, syntax, false, true);
+    // CodeMirror preserves whitespace, so the renderer's trailing newline
+    // after the image paragraph would otherwise occupy another visual line.
+    element.innerHTML = this.imageHeights ? html.trimEnd() : html;
     this.hydrate(element);
     if (this.imageHeights) {
       const remembered = this.imageHeights.get(this.imageKey), image = element.querySelector('img');
