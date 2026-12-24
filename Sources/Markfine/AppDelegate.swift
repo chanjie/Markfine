@@ -1171,7 +1171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             switch action {
             case "reveal":
-                try await verifyFileOperation(item, scope: scope); FinderReveal.show(item.url)
+                try await verifyFileOperation(item, scope: scope)
+                if item.directory { FinderReveal.openDirectory(item.url) } else { FinderReveal.show(item.url) }
             case "copyFile", "relative", "absolute":
                 try await verifyFileOperation(item, scope: scope)
                 clipboardGeneration = UUID()

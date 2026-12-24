@@ -33,6 +33,24 @@ markdown.block.ruler.before('html_block', 'markfine-comment-block', (state, star
   token.content = state.getLines(start, next, state.blkIndent, false).replace(/\n$/, ''); state.line = next; return true;
 });
 markdown.renderer.rules.markfine_comment_block = (tokens, index) => `<pre class="markdown-comment comment-block" data-source-line="${tokens[index].map?.[0] ?? 0}">${mappedText(markdown.utils.escapeHtml(tokens[index].content), tokens[index].meta)}</pre>\n`;
+markdown.block.ruler.before('html_block', 'markfine-conflict-block', (state, start, end, silent) => {
+  const from = state.bMarks[start] + state.tShift[start];
+  if (!state.src.startsWith('<<<<<<<', from)) return false;
+  let next = start + 1, close = -1;
+  while (next < end) {
+    const lineFrom = state.bMarks[next] + state.tShift[next];
+    if (state.src.startsWith('>>>>>>>', lineFrom)) { close = next; next++; break; }
+    next++;
+  }
+  if (close < 0) return false;
+  if (silent) return true;
+  const token = state.push('markfine_conflict_block', '', 0);
+  token.block = true; token.map = [start, next];
+  token.content = state.getLines(start, next, state.blkIndent, false).replace(/\n$/, '');
+  state.line = next; return true;
+});
+markdown.renderer.rules.markfine_conflict_block = (tokens, index) =>
+  `<pre class="external-conflict-block">${markdown.utils.escapeHtml(tokens[index].content)}</pre>\n`;
 const validateLink = markdown.validateLink;
 markdown.validateLink = href => validateLink(href) || /^file:/i.test(href) && safeLink(href);
 

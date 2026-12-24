@@ -122,8 +122,8 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-dialog-head { display:flex; align-items:center; gap:8px; height:44px; padding:8px 16px; border-bottom:1px solid var(--line); }
 .git-dialog-head h2 { flex:1; margin:0; font-size:15px; font-weight:600; }
 .git-dialog-head button { font-size:20px; padding:0 6px; }
-#git-panel { height:calc(100% - 44px); padding:12px; overflow:auto; font-size:12px; }
-.git-panel-content { display:flex; flex-direction:column; min-height:100%; }
+#git-panel { display:flex; flex-direction:column; height:calc(100% - 44px); padding:12px; overflow:hidden; font-size:12px; }
+.git-panel-content { display:flex; flex:1; flex-direction:column; min-height:0; height:100%; }
 .git-panel-toolbar,.git-section-head,.git-merge-toolbar,.git-merge-footer,.git-commit-bar,.git-panel-actions,.git-progress,.git-cloned { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
 .git-panel-toolbar { margin-bottom:10px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:color-mix(in srgb,var(--canvas) 48%,var(--paper)); }
 .git-panel-toolbar strong { font-size:14px; overflow-wrap:anywhere; }
@@ -176,6 +176,7 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-remote-card small { margin-left:7px; color:var(--muted); }
 .git-panel-message,.git-progress,.git-confirm-text,.git-diff-pane p { white-space:pre-wrap; overflow-wrap:anywhere; }
 .git-progress,.git-scope-note { padding:7px 9px; margin:6px 0; border:1px solid var(--line); border-radius:5px; background:var(--canvas); }
+.git-panel-content > .git-progress { flex:none; position:sticky; bottom:0; z-index:10; margin-top:8px; }
 .git-progress span,.git-scope-note span { flex:1; }
 .git-merge-toolbar strong { overflow-wrap:anywhere; }
 .git-conflict-file-select { min-width:220px; max-width:min(360px,40vw); padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); }
@@ -356,6 +357,7 @@ body { position:relative; isolation:isolate; }
 .markdown-block pre { line-height:calc(1.7 * var(--line-spacing)); }
 .markdown-comment { color:var(--comment)!important; font-family:"SFMono-Regular","Menlo",monospace; font-size:.88em; font-style:italic; white-space:pre-wrap; overflow-wrap:anywhere; }
 .markdown-comment * { color:var(--comment)!important; }
+.external-conflict-block { margin:0; padding:10px 12px; border-left:3px solid var(--warning); border-radius:6px; background:color-mix(in srgb,var(--warning) 7%,var(--canvas)); color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 "SFMono-Regular","Menlo",monospace; }
 .markdown-block pre.comment-block { padding:2px 4px; background:none; border-radius:0; font-size:.88em; line-height:var(--body-line-height); }
 /* Ordinary reading paragraphs keep the same line rhythm as wrapped text. */
 .reading-content p { margin-top:0; margin-bottom:0; }

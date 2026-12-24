@@ -173,7 +173,7 @@ export class GitUI {
       t('放弃 Git 草稿？', 'Discard Git draft?'),
       t('尚未提交的说明或未保存的冲突结果将被放弃。', 'The commit message or unsaved conflict result will be discarded.'),
       t('放弃草稿', 'Discard Draft'))) return;
-    this.dialog.close(); this.setScope();
+    this.dialog.close(); this.setScope(); this.button.blur();
   }
   private act(label: string, run: () => void, { primary, disabled, title }: { primary?: boolean; disabled?: boolean; title?: string } = {}): HTMLButtonElement {
     const button = node('button', primary ? 'primary' : '', label);

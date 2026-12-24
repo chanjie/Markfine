@@ -321,7 +321,7 @@ final class GitController {
         case "reveal":
             let location = try FileOperationItem(repository.identity.root)
             guard try await client().probe(at: location.url) == repository.identity else { throw GitFailure.stale }
-            try location.verify(); FinderReveal.show(location.url)
+            try location.verify(); FinderReveal.openDirectory(location.url)
         case "openFile":
             guard let change = context.files[target] else { throw GitFailure.stale }
             let root = repository.identity.root, url = root.appendingPathComponent(change.path).standardizedFileURL
