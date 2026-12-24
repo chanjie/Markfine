@@ -51,6 +51,11 @@ const grouped = (file: GitFile, group: Group) =>
 const groupName = (group: Group) => ({
   conflict: t('冲突', 'Conflicts'), staged: t('已暂存', 'Staged'), modified: t('未暂存', 'Unstaged'), untracked: t('未跟踪', 'Untracked')
 })[group];
+const supportedTextExtensions = new Set(['md', 'markdown', 'txt', 'text', 'log', 'csv', 'tsv', 'toml', 'ini', 'cfg', 'conf', 'config', 'env', 'properties', 'gitignore', 'gitattributes', 'editorconfig', 'applescript', 'pl', 'fish', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'py', 'pyw', 'sh', 'bash', 'zsh', 'command', 'swift', 'go', 'rs', 'java', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs', 'json', 'jsonc', 'ipynb', 'yaml', 'yml', 'html', 'htm', 'xml', 'svg', 'xhtml', 'plist', 'vue', 'svelte', 'css', 'sql', 'rb', 'rake', 'gemspec', 'ps1', 'psm1', 'psd1']);
+const supportedTextPath = (path: string): boolean => {
+  const name = path.split('/').at(-1)?.toLowerCase() ?? '', ext = name.split('.').at(-1) ?? '';
+  return !ext || supportedTextExtensions.has(ext) || ['.bashrc', '.bash_profile', '.zshrc', '.zprofile', 'gemfile', 'rakefile'].includes(name);
+};
 const operationName = (action: RemoteAction) => ({ fetch: t('获取（Fetch）', 'Fetch'), pull: t('拉取（Pull）', 'Pull'), push: t('推送', 'Push') })[action];
 const ready = (scope?: GitContext): scope is Repository => scope?.state === 'ready';
 
@@ -69,7 +74,6 @@ export class GitUI {
   private commitText = '';
   private selected?: { id: string; group: Group };
   private diff?: { id: string; staged: boolean; text: string; error: string };
-  private showFileInfo = false;
   private history: Commit[] = [];
   private moreHistory = false;
   private conflict?: Conflict;
@@ -150,7 +154,7 @@ export class GitUI {
     this.scope = state;
     if (state) this.post('gitRetain', { contextID: state.contextID, retain: true });
     this.selected = undefined; this.diff = undefined; this.conflict = undefined; this.conflictDrafts.clear();
-    this.commitText = ''; this.history = []; this.moreHistory = false; this.showFileInfo = false;
+    this.commitText = ''; this.history = []; this.moreHistory = false;
   }
   private openPanel(page: Page = 'changes'): void {
     this.menu.close();
@@ -520,10 +524,11 @@ export class GitUI {
       }
     }
     const actions = node('details', 'git-repo-actions');
-    actions.append(node('summary', '', t('仓库操作', 'Repository Actions')),
-      this.act(t('重新探测仓库', 'Detect Repository Again'), () => this.post('gitProbe'), { disabled: !!this.request || !this.scope?.start || this.scope !== this.current }));
+    const actionList = node('div', 'git-repo-action-menu');
+    actionList.append(this.act(t('重新探测仓库', 'Detect Repository Again'), () => this.post('gitProbe'), { disabled: !!this.request || !this.scope?.start || this.scope !== this.current }));
+    if (repo) actionList.append(this.act(t('在访达中打开', 'Show in Finder'), () => { void this.command(repo, 'reveal'); }, { disabled: !!this.request }));
+    actions.append(node('summary', '', t('仓库操作', 'Repository Actions')), actionList);
     if (!repo && this.scope?.state === 'uninitialized') toolbar.append(this.act(t('初始化仓库', 'Initialize Repository'), () => { void this.initialize(); }, { disabled: !!this.request, primary: true }));
-    if (repo) actions.append(this.act(t('在访达中打开', 'Show in Finder'), () => { void this.command(repo, 'reveal'); }, { disabled: !!this.request }));
     toolbar.append(actions); wrapper.append(toolbar);
     if (repo?.outside) wrapper.append(node('p', 'git-scope-note', t('当前文档不在这个 Git 仓库内。', 'The active document is outside this Git repository.')));
     if (this.scope && this.current && this.scope.contextID !== this.current.contextID) {
@@ -595,7 +600,7 @@ export class GitUI {
     if (!repo.changes.length) list.append(node('p', '', t('工作区没有变更。', 'The working tree is clean.')));
     const locked = !!this.request;
     const selectedGroup = this.selected?.group;
-    const selected = repo.changes.find(file => file.id === this.selected?.id && selectedGroup && grouped(file, selectedGroup));
+       const selected = repo.changes.find(file => file.id === this.selected?.id && selectedGroup && grouped(file, selectedGroup));
     for (const group of groups) {
       const files = repo.changes.filter(file => grouped(file, group));
       if (!files.length) continue;
@@ -620,14 +625,9 @@ export class GitUI {
     const diff = node('div', 'git-diff-pane');
     if (selected && selectedGroup) {
       const head = node('div', 'git-section-head'); head.append(node('strong', '', selected.path), node('small', '', groupName(selectedGroup)));
-      if (selected.conflict) head.append(this.act(t('处理冲突', 'Resolve Conflict'), () => { void this.openConflict(repo, selected); }, { disabled: locked, primary: true }));
-      diff.append(head);
-      const tabs = node('div', 'git-view-tabs');
-      tabs.append(this.act(t('差异', 'Diff'), () => { this.showFileInfo = false; this.renderPanel(); }),
-        this.act(t('文件信息', 'File Info'), () => { this.showFileInfo = true; this.renderPanel(); }));
-      diff.append(tabs);
-      if (this.showFileInfo) diff.append(node('p', '', `${selected.path}\n${t('暂存区／工作区：', 'Index / worktree: ')}${selected.index} / ${selected.worktree}`));
-      else if (this.diff?.id === selected.id && this.diff.staged === (selectedGroup === 'staged')) {
+       if (selected.conflict) head.append(this.act(t('处理冲突', 'Resolve Conflict'), () => { void this.openConflict(repo, selected); }, { disabled: locked, primary: true }));
+       diff.append(head);
+       if (this.diff?.id === selected.id && this.diff.staged === (selectedGroup === 'staged')) {
         if (this.diff.error) diff.append(node('p', 'git-error', this.diff.error));
         else diff.append(this.diffRows(this.diff.text));
       }
@@ -649,7 +649,11 @@ export class GitUI {
     if (repo.operation) main.append(this.abortButton(repo));
   }
   private async selectFile(repo: Repository, file: GitFile, group: Group): Promise<void> {
-    this.selected = { id: file.id, group }; this.showFileInfo = false; this.diff = undefined;
+     if (!supportedTextPath(file.path)) {
+       if (await this.command(repo, 'openFile', { targetID: file.id })) this.show(t('已使用系统默认程序打开。', 'Opened with the system default application.'));
+       return;
+     }
+     this.selected = { id: file.id, group }; this.diff = undefined;
     const isStaged = group === 'staged';
     const result = await this.command(repo, 'diff', { targetID: file.id, staged: isStaged });
     if (this.selected?.id === file.id && this.selected.group === group) {

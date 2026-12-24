@@ -25,6 +25,7 @@ button,input,textarea,select { font:inherit; color:inherit; }button { border:1px
 main { position:relative; min-height:0; min-width:0; flex:1; overflow:hidden; }#editor { height:100%; }.cm-editor { height:100%; background:transparent; }.cm-editor.cm-focused { outline:none; }.cm-editor > .cm-scroller > .cm-content { flex:0 0 auto; margin:0 auto; }
 .cm-scroller { overflow:auto; font:var(--editor-body-size)/1.85 var(--body-font); scrollbar-gutter:auto; }.cm-content { flex:0 0 auto; width:calc(100% - 72px); min-width:calc(480px * var(--content-zoom)); max-width:calc(860px * var(--content-zoom)); margin:0 auto; padding:calc(var(--editor-height,600px)/2 - .9em) 0 calc(var(--editor-height,600px)/2)!important; }
 .cm-line { padding:0 4px 0 var(--line-padding-left,4px); color:var(--ink); overflow-wrap:anywhere; }.cm-cursor { border-left-color:var(--accent); }.cm-selectionBackground { background:var(--wash)!important; }.cm-focused .cm-selectionBackground { background:color-mix(in srgb,var(--accent) 24%,transparent)!important; }.cm-gutters { background:var(--paper)!important; border:0!important; color:var(--muted); font:11px/1.85 "Menlo",monospace; }.cm-lineNumbers .cm-gutterElement { padding-right:12px!important; }
+.cm-line.conflict-source-line { background:color-mix(in srgb,var(--warning) 7%,transparent); box-shadow:inset 2px 0 var(--warning); }
 .unfocused-block { opacity:.38; }.focused-block { opacity:1; }.live-heading { font-family:var(--body-font); font-weight:600; line-height:1.4; letter-spacing:-.02em; padding-top:6px; padding-bottom:6px; }.live-h1 { font-size:2.1em; }.live-h2 { font-size:1.65em; }.live-h3 { font-size:1.3em; }.live-h4 { font-size:1.12em; }.live-h5 { font-size:1em; }.live-h6 { font-size:.92em; color:var(--muted); }
 .frosted-near { --frost-distance:.25; }
 .frosted-mid { --frost-distance:.55; }
@@ -130,7 +131,7 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-conflict-indicator { color:var(--warning); cursor:pointer; font-weight:600; }
 .git-panel-grid { display:flex; flex-direction:column; flex:1; min-height:0; border:1px solid var(--line); border-radius:9px; overflow:hidden; }
 .git-panel-nav,.git-panel-main { min-width:0; background:var(--paper); padding:10px; }
-.git-panel-main { flex:1; min-height:0; overflow:auto; }
+.git-panel-main { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; }
 .git-panel-nav { display:flex; align-items:center; gap:4px; overflow:auto hidden; border-bottom:1px solid var(--line); background:var(--canvas); }
 .git-panel-nav button,.git-reference-list button,.git-panel-main>button { display:flex; justify-content:space-between; width:100%; text-align:left; overflow-wrap:anywhere; }
 .git-panel-nav button { width:auto; flex:none; white-space:nowrap; }
@@ -141,7 +142,10 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-repo-actions { position:relative; margin-left:auto; }
 .git-repo-actions summary { width:max-content; cursor:pointer; padding:4px 7px; border:1px solid var(--line); border-radius:5px; }
 .git-panel-toolbar { position:relative; }
-.git-repo-actions[open] { position:absolute; top:calc(100% + 4px); right:0; z-index:12; min-width:150px; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--paper); box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 16%,transparent); }
+.git-repo-action-menu { display:none; position:absolute; top:calc(100% + 5px); right:0; z-index:12; min-width:170px; padding:5px; border:1px solid var(--line); border-radius:8px; background:var(--paper); box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 16%,transparent); }
+.git-repo-actions[open] { z-index:12; }
+.git-repo-actions[open] .git-repo-action-menu { display:grid; gap:2px; }
+.git-repo-action-menu button { width:100%; text-align:left; white-space:nowrap; }
 .git-repo-actions :is(button,p) { display:block; max-width:28ch; text-align:left; overflow-wrap:anywhere; }
 .git-panel-main h3 { margin:0 0 7px; font-size:13px; }
 .git-section-head h3 { flex:1; margin:0; }

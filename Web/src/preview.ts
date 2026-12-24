@@ -302,6 +302,21 @@ export function previewBlockRanges(state: EditorState): { from: number; to: numb
 }
 
 interface PreviewDecorations { normal: DecorationSet; joins: DecorationSet }
+interface SourceRange { from: number; to: number }
+
+function externalConflictRanges(state: EditorState): SourceRange[] {
+  const ranges: SourceRange[] = [];
+  let start: number | undefined;
+  for (let line = 1; line <= state.doc.lines; line++) {
+    const current = state.doc.line(line);
+    if (start === undefined && /^<<<<<<<(?:\s|$)/.test(current.text)) start = current.from;
+    else if (start !== undefined && /^>>>>>>>(?:\s|$)/.test(current.text)) {
+      ranges.push({ from: start, to: current.to }); start = undefined;
+    }
+  }
+  if (start !== undefined) ranges.push({ from: start, to: state.doc.length });
+  return ranges;
+}
 
 function decorations(state: EditorState, documentID: string, hydrate: (element: HTMLElement) => void,
                       imageHeights: Map<string, ImageMeasurement>,
@@ -309,9 +324,11 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
                       measured: () => void): PreviewDecorations {
   const index = state.field(referenceIndex), range = state.field(viewport);
   const raw = state.field(sourceMode), numbers = state.field(editorPreferences).lineNumbers;
+  const conflicts = externalConflictRanges(state);
+  const inConflict = (from: number, to: number): boolean => conflicts.some(item => from < item.to && to > item.from);
   const joins: ReturnType<Decoration['range']>[] = [];
   const html = { documentID, hydrate };
-  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins, html);
+  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins, html, inConflict);
   const position = state.selection.main.head;
   let active = index.tree.resolveInner(position, -1);
   while (active.parent && !/^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12]|Table|FencedCode|CodeBlock|HTMLBlock|CommentBlock)$/.test(active.name)) active = active.parent;
@@ -355,6 +372,7 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
   index.tree.iterate({ from: range.from, to: range.to, enter(ref) {
     const node = ref.node, name = node.name;
     if (/^SetextHeading/.test(name) && pending != null && pending >= node.from && pending <= node.to) return false;
+    if (name !== 'Document' && inConflict(node.from, node.to)) return false;
     if (name === 'CommentBlock') { lineClass(node.from, node.to, 'markdown-comment'); return false; }
     if (name === 'Comment') { mark(node.from, node.to, 'markdown-comment'); return false; }
     if (raw && name !== 'FencedCode' && name !== 'CodeBlock') return;
@@ -428,7 +446,9 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     }
     if (name === 'TaskMarker') result.push(Decoration.replace({ widget: new TaskMarker(node.from, node.to, /x/i.test(state.sliceDoc(node.from, node.to))) }).range(node.from, node.to));
   } });
+  for (const conflict of conflicts) lineClass(conflict.from, conflict.to, 'conflict-source-line');
   if (!raw) for (const image of imageRanges(index.tree, state.doc)) {
+    if (inConflict(image.from, image.to)) continue;
     // Keep image decorations in the height map after they leave the source
     // viewport. CodeMirror still creates image DOM only for visible ranges.
     const source = state.sliceDoc(image.from, image.to);
@@ -457,7 +477,7 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
   // source table that is still being constructed through its native text node.
   if (!raw && active.name === 'Table' && !activeTableRendered) {
     const construction = state.field(tableConstruction, false);
-    if (!construction || active.from > construction.to || active.to < construction.from) {
+    if ((!construction || active.from > construction.to || active.to < construction.from) && !inConflict(active.from, active.to)) {
       result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(active.from, active.to), active.from, focusClass(active.from, active.to), html), block: true }).range(active.from, active.to));
     }
   }

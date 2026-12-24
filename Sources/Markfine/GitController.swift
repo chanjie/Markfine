@@ -322,6 +322,12 @@ final class GitController {
             let location = try FileOperationItem(repository.identity.root)
             guard try await client().probe(at: location.url) == repository.identity else { throw GitFailure.stale }
             try location.verify(); FinderReveal.show(location.url)
+        case "openFile":
+            guard let change = context.files[target] else { throw GitFailure.stale }
+            let root = repository.identity.root, url = root.appendingPathComponent(change.path).standardizedFileURL
+            guard url.path.hasPrefix(root.path == "/" ? "/" : root.path + "/"),
+                  let item = try? FileOperationItem(url), !item.directory else { throw GitFailure.stale }
+            try item.verify(); guard NSWorkspace.shared.open(url) else { throw GitFailure.unavailable }
         case "history":
             let offset = command["offset"] as! Int, commits = try await repository.commits(offset: offset, limit: 50)
             return ["rows": historyRows(commits, context: context), "offset": offset, "more": commits.count == 50]

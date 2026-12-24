@@ -42,7 +42,7 @@ public struct BridgeGate {
             switch object["action"] as? String {
             case "chooseClient", "chooseParent", "init", "reveal": fields = common
             case "clonePreview": fields = common.union(["address", "name", "parentID"])
-            case "clone", "openClone", "sync": fields = common.union(["targetID"])
+            case "clone", "openClone", "openFile", "sync": fields = common.union(["targetID"])
             case "refs", "fetch": fields = common.union(["targetID"])
             case "history": fields = common.union(["offset"])
             case "switch": fields = common.union(["targetID", "name", "detached"])

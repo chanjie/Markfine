@@ -109,14 +109,16 @@ function htmlInlineMarks(state: EditorState, root: SyntaxNode, context: HTMLEdit
 }
 
 /** The same inline presentation is used in paragraphs and table cell editors. Source is never rewritten. */
-export function inlineDecorations(state: EditorState, tree: Tree, from: number, to: number, context: ReferenceContext = emptyReferences, reveal = true, inTables = false, joins?: InlineRange[], html?: HTMLEditorContext): InlineRange[] {
+export function inlineDecorations(state: EditorState, tree: Tree, from: number, to: number, context: ReferenceContext = emptyReferences, reveal = true, inTables = false, joins?: InlineRange[], html?: HTMLEditorContext,
+                                 exclude?: (from: number, to: number) => boolean): InlineRange[] {
   const result: InlineRange[] = [];
   const hiddenEnds = new Map<number, number>();
   const mark = (from: number, to: number, className: string, attributes?: Record<string, string>) => {
-    if (to > from) result.push(Decoration.mark({ class: className, attributes }).range(from, to));
+    if (to > from && !exclude?.(from, to)) result.push(Decoration.mark({ class: className, attributes }).range(from, to));
   };
   tree.iterate({ from, to, enter(ref) {
     const node = ref.node, name = node.name;
+    if (exclude?.(node.from, node.to)) return false;
     if (['FencedCode', 'CodeBlock', 'Image'].includes(name) || name === 'Table' && !inTables) return false;
     if (name === 'HTMLTag' || name === 'HTMLBlock') return false;
     if (name !== 'Document' && htmlContainers.test(name) && (!node.parent || node.parent.name === 'Document' || !htmlContainers.test(node.parent.name)))
