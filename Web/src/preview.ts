@@ -446,7 +446,12 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     }
     if (name === 'TaskMarker') result.push(Decoration.replace({ widget: new TaskMarker(node.from, node.to, /x/i.test(state.sliceDoc(node.from, node.to))) }).range(node.from, node.to));
   } });
-  for (const conflict of conflicts) lineClass(conflict.from, conflict.to, 'conflict-source-line');
+  for (const conflict of conflicts) {
+    lineClass(conflict.from, conflict.to, 'conflict-source-line');
+    const first = state.doc.lineAt(conflict.from), last = state.doc.lineAt(Math.max(conflict.from, conflict.to - 1));
+    lineClass(first.from, first.to, 'conflict-source-start');
+    lineClass(last.from, last.to, 'conflict-source-end');
+  }
   if (!raw) for (const image of imageRanges(index.tree, state.doc)) {
     if (inConflict(image.from, image.to)) continue;
     // Keep image decorations in the height map after they leave the source
