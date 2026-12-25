@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markfine user guide – Markdown editing, Git, Mermaid and export</title>
+  <meta name="description" content="Learn to write and read Markdown on Mac, organize images and chapters, use focus mode and Git, draw offline Mermaid diagrams, export PDF and Word, and search keyboard shortcuts.">
+  <meta name="theme-color" content="#f8faf6">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://chanjie.github.io/Markfine/en/guide.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://chanjie.github.io/Markfine/guide.html">
+  <link rel="alternate" hreflang="en" href="https://chanjie.github.io/Markfine/en/guide.html">
+  <link rel="alternate" hreflang="x-default" href="https://chanjie.github.io/Markfine/guide.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Markfine">
+  <meta property="og:title" content="Markfine user guide – Markdown editing, Git, Mermaid and export">
+  <meta property="og:description" content="Learn to write and read Markdown on Mac, organize images and chapters, use focus mode and Git, draw offline Mermaid diagrams, export PDF and Word, and search keyboard shortcuts.">
+  <meta property="og:url" content="https://chanjie.github.io/Markfine/en/guide.html">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:image" content="https://chanjie.github.io/Markfine/assets/share-en.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Mountain Notes open in Markfine against a misty forest">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="../assets/markfine.png">
+  <link rel="apple-touch-icon" href="../assets/markfine.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/site.js" defer></script>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Markfine user guide – Markdown editing, Git, Mermaid and export",
+      "name": "Markfine user guide – Markdown editing, Git, Mermaid and export",
+      "description": "Learn to write and read Markdown on Mac, organize images and chapters, use focus mode and Git, draw offline Mermaid diagrams, export PDF and Word, and search keyboard shortcuts.",
+      "url": "https://chanjie.github.io/Markfine/en/guide.html",
+      "inLanguage": "en",
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "Markfine",
+        "operatingSystem": "macOS",
+        "url": "https://chanjie.github.io/Markfine/en/"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Markfine",
+          "item": "https://chanjie.github.io/Markfine/en/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "User guide",
+          "item": "https://chanjie.github.io/Markfine/en/guide.html"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="wrap top-inner">
+    <a class="brand" href="index.html"><img src="../assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+    <nav aria-label="Main navigation" id="nav">
+      <a href="index.html#overview">Overview</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#philosophy">Philosophy</a>
+      <a href="guide.html" aria-current="page">User guide</a>
+      <a href="https://github.com/chanjie/Markfine" class="github">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </nav>
+    <div class="utilities">
+      <a class="language" lang="zh-CN" href="../guide.html" aria-label="简体中文"><svg class="icon globe" aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 1 0 19 0 9.5 9.5 0 1 0-19 0M2.5 12h19M12 2.5c-5.5 4-5.5 15 0 19 5.5-4 5.5-15 0-19Z"/></svg>中文</a>
+      <a class="pill small" href="download.html">Download</a>
+      <button class="menu" type="button" aria-label="Navigation menu" aria-expanded="false" aria-controls="nav"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+<main id="main">
+  <div class="guide-hero">
+    <div class="wrap">
+      <p class="kicker">Markfine · macOS</p>
+      <h1>User guide</h1>
+      <p>Follow a sample note from first draft to export.</p>
+      <a class="more" href="sample.md" download="Markfine-Mountain-Notes.md"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg> Download sample (.md)</a>
+    </div>
+  </div>
+  <div class="manual wrap">
+    <nav class="contents" aria-label="Guide contents">
+      <a href="#start">Your first note</a>
+      <a href="#editing">Live editing and source</a>
+      <a href="#reading">Focus and reading</a>
+      <a href="#files">Chapters and images</a>
+      <a href="#diagrams">Offline Mermaid diagrams</a>
+      <a href="#git">Version control with Git</a>
+      <a href="#export">Export PDF and Word</a>
+      <a href="#privacy">Local processing and privacy</a>
+      <a href="#shortcuts">Keyboard shortcuts</a>
+    </nav>
+    <article>
+      <section id="start">
+        <h2>Your first note</h2>
+        <p><a href="download.html">Install Markfine</a>. Press <kbd>⌘N</kbd> for a new document or <kbd>⌘O</kbd> to open an existing file or folder. Save manually with <kbd>⌘S</kbd>. Choose a name and location the first time; subsequent saves update the file in place.</p>
+        <p>Try the lines below. Add a space after the hash to see the heading take shape. Press <kbd>⌘/</kbd> to check the source.</p>
+        <pre><code># Mountain Notes
+
+Six o’clock. The mist still hangs low.
+
+- [x] Pack the map
+- [ ] Send a postcard from the summit</code></pre>
+        <p>A dot on the tab means you have unsaved changes. Save with <kbd>⌘S</kbd>, then hold <kbd>⌘Q</kbd> for about half a second to quit.</p>
+      </section>
+      <section id="editing">
+        <h2>Live editing and source</h2>
+        <p>In Live view, edit headings, lists and tables in place. Move the caret into a link to edit its address and away to see only the label. Command-click to open it.</p>
+        <p>Type <code>/</code> at the start of an empty paragraph. Use the arrow keys to choose a format, Return to insert or Esc to cancel. In a table, use Tab and Shift-Tab to move between cells. Right-click to add or remove rows and columns.</p>
+        <p>Use Editing Options in the status bar or <kbd>⌘/</kbd> to switch between Live and Source. Both share text, selection and undo history. Supported static HTML renders inside Markdown. Opening a .html file directly shows plain source text.</p>
+        <p>Press <kbd>⌘F</kbd> to find text in the current document. While editing you can switch to Replace. Undo works for individual replacements and Replace All.</p>
+      </section>
+      <section id="reading">
+        <h2>Focus and reading</h2>
+        <p>Enable Focus in Editing Options. Choose classic dimming or progressive blur, with strength from 0 to 100. As you type, the active paragraph moves toward the center. Scroll manually to pause wherever you like.</p>
+        <p>Press <kbd>⇧⌘R</kbd> to read, including unsaved changes. Up and Down move by content structure. Left and Right scroll wide code or tables first. Esc returns to editing; if Find is open, Esc dismisses it first.</p>
+        <p>Press <kbd>⌘,</kbd> and open Appearance. Choose White, Paper, Kraft or Soft green in light appearance, independently for writing and reading. Adjust line spacing and zoom separately and choose Chinese and Latin fonts.</p>
+        <p>In Finder, select a .md or .markdown file and press Space for Quick Look. If another preview appears, check the Quick Look extensions in macOS settings. Quick Look displays Mermaid as source.</p>
+      </section>
+      <section id="files">
+        <h2>Chapters and images</h2>
+        <p>Use <kbd>⇧⌘L</kbd> to reveal the outline. Right-click a heading to copy, cut or delete the chapter and its subsections. Pasting it into another Markfine document copies local images to the new attachment folder.</p>
+        <p>Paste or drag images into the document. In a new document, local images move to a sibling folder such as <code>Mountain Notes.assets/</code> on first save. For existing documents, attachments are written immediately; save the text manually. Keep the folder with the file when moving it.</p>
+        <p>Click an image to edit the reference or choose a display size. A width in the source, such as <code>![Sunrise|600](sunrise.png)</code>, leaves the original intact. Optional S3-compatible storage is available under Images &amp; Storage in Preferences.</p>
+        <p>If another app changes a file, a clean document can refresh automatically. If you have unsaved edits, review the warning and the disk version before refreshing.</p>
+      </section>
+      <section id="diagrams">
+        <h2>Offline Mermaid diagrams</h2>
+        <p>Add a fenced code block labeled <code>mermaid</code> to Markdown. This example draws a flowchart from left to right.</p>
+        <pre><code>```mermaid
+flowchart LR
+  A[Idea] --&gt; B[Draft]
+  B --&gt; C[Final]
+```</code></pre>
+        <p>Click the diagram to edit the source above a live preview. A syntax error keeps the last valid diagram visible. Open the larger view to pan and zoom independently. Save PNG exports the entire diagram at 100% size.</p>
+        <p>Flowcharts, sequence, class, state, entity relationship and Gantt diagrams are all rendered on your Mac.</p>
+      </section>
+      <section id="git">
+        <h2>Version control with Git</h2>
+        <p>Install Git on your Mac. Open a repository folder or clone from Home or the Git panel. With only a document open, Markfine looks for a repository at its location.</p>
+        <p>Click the Git status button next to zoom to see branches, tags and history. Choose Open Panel to inspect changes, stage files, write a message and commit.</p>
+        <p>Save your changes before switching branches or pulling. Check the remote and target branch first. If there is a text conflict, review the merged content block by block before staging and committing.</p>
+      </section>
+      <section id="export">
+        <h2>Export PDF and Word</h2>
+        <p>Choose File → Export or press <kbd>⇧⌘E</kbd>. Select PDF or Word (DOCX), then set the name, location, fonts, line spacing and first-line indent.</p>
+        <p>PDF includes a navigable bookmark hierarchy. Word preserves heading levels, editable text and tables, and embeds Mermaid diagrams as images. The paper theme, app outline and line numbers stay in the app.</p>
+        <p>Each format remembers its last successful layout. Restore the defaults to use your reading line spacing and preferred fonts again.</p>
+      </section>
+      <section id="privacy">
+        <h2>Local processing and privacy</h2>
+        <p>You choose where your files live. Editing, layout, diagram rendering and export run locally. Markfine has no account system or built-in cloud sync. It does not send your documents, usage history or diagnostic logs to the developer.</p>
+        <p>Ordinary remote images are off by default. Enabling HTTPS images makes requests to their servers. Configured S3 storage uses your chosen service and keeps credentials in the system Keychain. You initiate Git remote connections.</p>
+        <p>Choose Markfine → Check for Updates to read release notes. You can manage automatic checks in Preferences.</p>
+      </section>
+      <section id="shortcuts">
+        <h2>Keyboard shortcuts</h2>
+        <p>⌘ Command · ⌥ Option · ⌃ Control · ⇧ Shift</p>
+        <label class="filter"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6"/></svg><input type="search" id="find-key" autocomplete="off" aria-label="Filter shortcuts" placeholder="Search actions or keys, e.g. Export or ⇧⌘E"></label>
+        <table class="key-table" aria-label="Common shortcuts">
+          <tbody>
+            <tr><th scope="row">New document</th><td><kbd>⌘N</kbd></td></tr>
+            <tr><th scope="row">Open file or folder</th><td><kbd>⌘O</kbd></td></tr>
+            <tr><th scope="row">Save</th><td><kbd>⌘S</kbd></td></tr>
+            <tr><th scope="row">Close tab</th><td><kbd>⌘W</kbd></td></tr>
+            <tr><th scope="row">Next tab</th><td><kbd>⌃Tab</kbd></td></tr>
+            <tr><th scope="row">Previous tab</th><td><kbd>⇧⌃Tab</kbd></td></tr>
+            <tr><th scope="row">Find</th><td><kbd>⌘F</kbd></td></tr>
+            <tr><th scope="row">Next match</th><td><kbd>⌘G</kbd></td></tr>
+            <tr><th scope="row">Undo</th><td><kbd>⌘Z</kbd></td></tr>
+            <tr><th scope="row">Redo</th><td><kbd>⇧⌘Z</kbd></td></tr>
+            <tr><th scope="row">Heading 1–6</th><td><kbd>⌘1–6</kbd></td></tr>
+            <tr><th scope="row">Paragraph</th><td><kbd>⌘0</kbd></td></tr>
+            <tr><th scope="row">Bold</th><td><kbd>⌘B</kbd></td></tr>
+            <tr><th scope="row">Italic</th><td><kbd>⌘I</kbd></td></tr>
+            <tr><th scope="row">Insert link</th><td><kbd>⌘K</kbd></td></tr>
+            <tr><th scope="row">Inline code</th><td><kbd>⌥⌘K</kbd></td></tr>
+            <tr><th scope="row">Code block</th><td><kbd>⌥⌘C</kbd></td></tr>
+            <tr><th scope="row">Block quote</th><td><kbd>⌥⌘Q</kbd></td></tr>
+            <tr><th scope="row">Task list</th><td><kbd>⌥⌘X</kbd></td></tr>
+            <tr><th scope="row">Insert table</th><td><kbd>⌥⌘T</kbd></td></tr>
+            <tr><th scope="row">Toggle source</th><td><kbd>⌘/</kbd></td></tr>
+            <tr><th scope="row">Toggle reading</th><td><kbd>⇧⌘R</kbd></td></tr>
+            <tr><th scope="row">Toggle outline</th><td><kbd>⇧⌘L</kbd></td></tr>
+            <tr><th scope="row">Toggle line numbers</th><td><kbd>⇧⌘N</kbd></td></tr>
+            <tr><th scope="row">Reset zoom</th><td><kbd>⌥⌘0</kbd></td></tr>
+            <tr><th scope="row">Export PDF or Word</th><td><kbd>⇧⌘E</kbd></td></tr>
+            <tr><th scope="row">Print</th><td><kbd>⌘P</kbd></td></tr>
+            <tr><th scope="row">Preferences</th><td><kbd>⌘,</kbd></td></tr>
+          </tbody>
+        </table>
+        <p id="no-keys" role="status" hidden>No matching commands. Try a shorter term.</p>
+      </section>
+      <div class="reference-links">
+        <a href="https://github.com/chanjie/Markfine/blob/main/docs/USAGE.md">Full guide (Chinese) <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        <a href="https://github.com/chanjie/Markfine/blob/main/docs/SHORTCUTS.md">All shortcuts (Chinese) <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <a class="brand" href="index.html"><img src="../assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+      <div class="foot-links">
+        <a href="download.html">Download</a>
+        <a href="guide.html">User guide</a>
+        <a href="guide.html#shortcuts">Shortcuts</a>
+        <a href="guide.html#privacy">Privacy</a>
+        <a href="https://github.com/chanjie/Markfine/releases">Releases</a>
+        <a href="https://github.com/chanjie/Markfine/issues">Feedback</a>
+        <a href="https://github.com/chanjie/Markfine">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </div>
+    <div class="colophon"><span>© 2026 Markfine contributors</span><a href="https://github.com/chanjie/Markfine/blob/main/LICENSE">MIT License</a></div>
+  </div>
+</footer>
+</body>
+</html>

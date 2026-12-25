@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markfine – Open-source Markdown editor for Mac</title>
+  <meta name="description" content="Markfine is an open-source Markdown editor for Mac with live formatting, paragraph focus, immersive reading, offline Mermaid, Git and PDF and Word export. For Apple silicon and Intel.">
+  <meta name="theme-color" content="#f8faf6">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://chanjie.github.io/Markfine/en/">
+  <link rel="alternate" hreflang="zh-CN" href="https://chanjie.github.io/Markfine/">
+  <link rel="alternate" hreflang="en" href="https://chanjie.github.io/Markfine/en/">
+  <link rel="alternate" hreflang="x-default" href="https://chanjie.github.io/Markfine/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Markfine">
+  <meta property="og:title" content="Markfine – Open-source Markdown editor for Mac">
+  <meta property="og:description" content="Markfine is an open-source Markdown editor for Mac with live formatting, paragraph focus, immersive reading, offline Mermaid, Git and PDF and Word export. For Apple silicon and Intel.">
+  <meta property="og:url" content="https://chanjie.github.io/Markfine/en/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:image" content="https://chanjie.github.io/Markfine/assets/share-en.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Mountain Notes open in Markfine against a misty forest">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="../assets/markfine.png">
+  <link rel="apple-touch-icon" href="../assets/markfine.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/site.js" defer></script>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "Markfine",
+      "url": "https://chanjie.github.io/Markfine/en/",
+      "operatingSystem": "macOS",
+      "applicationCategory": "ProductivityApplication",
+      "description": "Markfine is an open-source Markdown editor for Mac with live formatting, paragraph focus, immersive reading, offline Mermaid, Git and PDF and Word export. For Apple silicon and Intel.",
+      "image": "https://chanjie.github.io/Markfine/assets/share-en.jpg",
+      "downloadUrl": "https://chanjie.github.io/Markfine/en/download.html",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "inLanguage": [
+        "zh-CN",
+        "en"
+      ],
+      "sameAs": "https://github.com/chanjie/Markfine",
+      "license": "https://github.com/chanjie/Markfine/blob/main/LICENSE",
+      "softwareHelp": "https://chanjie.github.io/Markfine/en/guide.html"
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is Markfine free? Which Macs does it run on?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Markfine is free to download. Its own code and documentation are available under the MIT License. One universal app includes Apple silicon and Intel builds. Check the release notes for system compatibility."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need to import my Markdown files?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open a .md file or folder with ⌘O and save in place with ⌘S. There is no library to set up. When moving a document, take its .assets folder along for local images."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I make diagrams and export without internet access?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Markdown layout, Mermaid rendering and PDF and Word export all run locally. Remote images, S3 storage and Git remote operations use a network connection."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I switch to Markdown source while writing?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Press ⌘/ while editing. Live and Source share the same text, selection and undo history. Press ⇧⌘R to read, then return to the view where you left off."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What if macOS cannot verify the app?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The preview is not notarized. Verify the GitHub release and the origin of the ZIP before following the prompts in System Settings → Privacy & Security. On a managed Mac, contact your administrator."
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body class="index">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="wrap top-inner">
+    <a class="brand" href="index.html"><img src="../assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+    <nav aria-label="Main navigation" id="nav">
+      <a href="#overview">Overview</a>
+      <a href="#features">Features</a>
+      <a href="#philosophy">Philosophy</a>
+      <a href="guide.html">User guide</a>
+      <a href="https://github.com/chanjie/Markfine" class="github">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </nav>
+    <div class="utilities">
+      <a class="language" lang="zh-CN" href="../index.html" aria-label="简体中文"><svg class="icon globe" aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 1 0 19 0 9.5 9.5 0 1 0-19 0M2.5 12h19M12 2.5c-5.5 4-5.5 15 0 19 5.5-4 5.5-15 0-19Z"/></svg>中文</a>
+      <a class="pill small" href="download.html">Download</a>
+      <button class="menu" type="button" aria-label="Navigation menu" aria-expanded="false" aria-controls="nav"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+<main id="main">
+<section class="hero" id="overview">
+  <div class="scenery" aria-hidden="true"><div class="mountains"></div><svg class="flock" viewBox="0 0 195 84" aria-hidden="true">
+      <path d="M0 54q10-1 16 6 5-10 18-12-12 5-17 15-1 1-3-1-4-6-14-8Z"/>
+      <path d="M42 32q7-2 13 3 3-7 13-8-9 3-11 10l-2 1q-6-6-13-6Z"/>
+      <path d="M67 70q9-1 14 4 6-4 12-3-7 1-11 5h-2q-6-5-13-6Z"/>
+      <path d="M108 13q7 0 10 4 4-4 12-3-8 1-11 5h-2q-3-4-9-6Z"/>
+      <path d="M103 45q8 0 11 4 5-7 12-6-7 2-11 8h-2q-4-5-10-6Z"/>
+      <path d="M160 31q5-1 9 3 3-4 9-4-5 1-8 5h-2q-3-3-8-4Z"/>
+      <path d="M181 6q4 0 6 2 3-4 8-4l-8 6q-3-3-6-4Z"/>
+    </svg></div>
+  <div class="intro">
+    <h1><img src="../assets/wordmark.svg" alt="Markfine" width="556" height="120"><span class="sr-only"> — Markdown editor for Mac</span></h1>
+    <p class="tagline">Write in focus. Read in peace.</p>
+    <p class="summary">A lightweight, open-source Markdown editor for Mac.</p>
+    <div class="actions">
+      <a class="pill" href="download.html"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>Download for Mac</a>
+      <a class="pill ghost" href="guide.html" id="watch"><svg class="icon play" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0 10 10 0 0 0-20 0ZM10 7.9v8.2l6.6-4.1Z"/></svg>Watch the tour</a>
+    </div>
+  </div>
+  <div class="showcase" id="demo" aria-label="Interactive preview of Markfine" role="region">
+    <div class="mac" data-mode="live">
+      <div class="titlebar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <button class="sidebar-toggle" aria-label="Toggle outline" aria-expanded="true" aria-controls="outline"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V6A1.5 1.5 0 0 1 4 4.5ZM9 5v14"/></svg></button>
+        <div class="filename">Mountain Notes.md</div>
+        <div class="mode-icons">
+        <button data-view="source" aria-pressed="false" title="Source" aria-label="Source"><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg></button>
+        <button data-view="focus" aria-pressed="false" title="Focus" aria-label="Focus"><svg class="icon focus" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3m4-4h10"/></svg></button>
+        <button data-view="read" aria-pressed="false" title="Read" aria-label="Read"><svg class="icon book" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q5-2 10 1 5-3 10-1V5q-6-2-10 1Zm0 0v14"/></svg></button>
+        </div>
+      </div>
+      <div class="workspace">
+        <div class="outline" id="outline">
+          <strong><svg class="icon outline" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h.3M3 12h.3M3 19h.3M8 5h13M8 12h13M8 19h13"/></svg>Contents</strong>
+          <button data-chapter="0" aria-pressed="true"><svg class="icon chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>Mountain Notes</button>
+          <button data-chapter="1" aria-pressed="false">First light</button>
+          <button data-chapter="2" aria-pressed="false">In the pines</button>
+          <button data-chapter="3" aria-pressed="false">Above the clouds</button>
+          <button data-chapter="4" aria-pressed="false">Homeward</button>
+        </div>
+        <div class="paper-viewport">
+          <div class="journal">
+            <section>
+              <h3>Mountain Notes</h3>
+              <p class="opening"><span id="sentence">Six o’clock. The mist still hangs low. Upstream, a bird begins to sing.</span></p>
+              <img width="2016" height="760" alt="Sunrise over pine forests and a valley full of mist" src="../assets/summit.webp">
+            </section>
+            <section><h4>First light</h4><p>I follow the stream. Beyond the last wooden bridge, the path begins.</p></section>
+            <section><h4>In the pines</h4><p>Light scatters under the trees. The tips of my shoes blink in and out of the sun.</p></section>
+            <section><h4>Above the clouds</h4><p>After a while, I notice the clouds below are drifting north.</p></section>
+            <section><h4>Homeward</h4><p>On the way down, I leave the pine cone on a stone beside the trail.</p></section>
+          </div>
+          <div class="md-source" hidden>
+            <div><b># Mountain Notes</b><br><span id="plain">Six o’clock. The mist still hangs low. Upstream, a bird begins to sing.</span><br><em>![Sunrise]</em>(Mountain Notes.assets/sunrise.png)</div>
+            <div><b>## First light</b><br>I follow the stream. Beyond the last wooden bridge, the path begins.</div>
+            <div><b>## In the pines</b><br>Light scatters under the trees. The tips of my shoes blink in and out of the sun.</div>
+            <div><b>## Above the clouds</b><br>After a while, I notice the clouds below are drifting north.</div>
+            <div><b>## Homeward</b><br>On the way down, I leave the pine cone on a stone beside the trail.</div>
+          </div>
+        </div>
+      </div>
+      <div class="status">
+        <span>Markdown</span><span>UTF-8</span>
+        <button data-view="read" aria-pressed="false"><span>Editing</span><span>Reading</span><svg class="icon switch" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h17l-4-4m5 12H4l4 4"/></svg></button>
+        <span><svg class="icon git" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3.5A2.5 2.5 0 1 1 5 8.5a2.5 2.5 0 0 1 0-5ZM5 15.5A2.5 2.5 0 1 1 5 20.5a2.5 2.5 0 0 1 0-5ZM18 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM5 8.5v7M18 8.5c0 7-13 1-13 7"/></svg> main</span><span>100%</span>
+      </div>
+    </div>
+    <div class="tour" role="group" aria-label="Demo controls">
+      <div class="modes">
+        <button data-view="live" aria-pressed="true" data-note="Edit the first sentence, then switch to Source to see it in Markdown."><svg class="icon pen" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1Z"/></svg>Write</button>
+        <button data-view="source" aria-pressed="false" data-note="One document, two views. In Markfine, ⌘/ switches views and keeps your selection and undo history."><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>Source</button>
+        <button data-view="focus" aria-pressed="false" data-note="Choose another paragraph and watch the focus move with you."><svg class="icon focus" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3m4-4h10"/></svg>Focus</button>
+        <button data-view="read" aria-pressed="false" data-note="Put away the editing tools and reread on paper. In Markfine, press ⇧⌘R to switch."><svg class="icon book" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q5-2 10 1 5-3 10-1V5q-6-2-10 1Zm0 0v14"/></svg>Read</button>
+      </div>
+      <button class="player" data-start="Play tour" data-stop="Pause tour" aria-label="Play tour">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" pathLength="100"/><path d="M16 12.5v15l12-7.5Z"/><path d="M14 13h4v14h-4zm8 0h4v14h-4Z"/></svg>
+      </button>
+    </div>
+    <p class="demo-note" aria-live="polite">Edit the first sentence, then switch to Source to see it in Markdown.</p>
+  </div>
+</section>
+<section class="studio" id="features">
+  <div class="wrap">
+    <div class="studio-copy rise">
+      <p class="kicker">Paragraph focus</p>
+      <h2>One paragraph<br>at a time.</h2>
+      <p class="lead">Keep your current paragraph clear and let the others fade. Pick a line and adjust the blur.</p>
+      <label class="strength" for="strength">Blur strength<output for="strength">50</output></label>
+      <input id="strength" type="range" min="0" max="100" value="50">
+      <p class="theme-title">Page style <span id="theme-name">Paper</span></p>
+      <div class="swatches" role="group" aria-label="Preview page styles">
+          <button data-swatch="white" aria-label="White" title="White" aria-pressed="false"></button>
+          <button data-swatch="paper" aria-label="Paper" title="Paper" aria-pressed="true"></button>
+          <button data-swatch="kraft" aria-label="Kraft" title="Kraft" aria-pressed="false"></button>
+          <button data-swatch="green" aria-label="Soft green" title="Soft green" aria-pressed="false"></button>
+          <button data-swatch="dark" aria-label="Dark" title="Dark" aria-pressed="false"></button>
+      </div>
+      <a class="more" href="guide.html#reading">Customize writing and reading <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+    </div>
+    <div class="sheet" data-swatch="paper">
+      <div class="page-rule">Mountain Notes<span>03</span></div>
+      <div class="sentences" role="group" aria-label="Select a line to focus">
+          <button aria-pressed="false" style="--distance:2">After a long climb, my steps slow.</button>
+          <button aria-pressed="false" style="--distance:1">Sunlight filters through the pines onto the page.</button>
+          <button aria-pressed="true" style="--distance:0">All I hear is the scratch of my pen.</button>
+          <button aria-pressed="false" style="--distance:1">A breeze turns the page.</button>
+          <button aria-pressed="false" style="--distance:2">I stay a little longer.</button>
+      </div>
+      <div class="sheet-mark" aria-hidden="true">✦</div>
+    </div>
+  </div>
+</section>
+<section class="highlights section-pad" aria-labelledby="gallery-title">
+  <div class="wrap">
+    <div class="gallery-heading rise">
+      <h2 id="gallery-title">From draft to delivery.</h2>
+      <div class="arrows">
+        <button aria-label="Previous feature" disabled><svg class="icon prev" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button aria-label="Next feature"><svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="track" tabindex="0" aria-labelledby="gallery-title">
+      <article class="feature diagrams" aria-label="1 / 4">
+        <div class="feature-copy">
+          <p class="kicker">Mermaid</p>
+          <h3>Type a diagram.</h3>
+          <p>Edit the source above the diagram. A typo? The last working version stays in view. Render six diagram types offline and save the result as a PNG.</p>
+          <a class="more" href="guide.html#diagrams">Read the guide <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="graph-art"><div class="code-pane"><span>mermaid</span><code><b>flowchart</b> LR<br>  A[Idea] --&gt; B[Draft]<br>  B --&gt; C[Final]</code></div>
+          <div class="flow"><span>Idea</span><i></i><span>Draft</span><i></i><span>Final</span></div></div></div>
+      </article>
+      <article class="feature files" aria-label="2 / 4">
+        <div class="feature-copy">
+          <p class="kicker">Chapters and images</p>
+          <h3>Move a whole chapter.</h3>
+          <p>Copy a chapter from the outline, including every subheading. Paste it into another Markfine document and its local images travel with it.</p>
+          <a class="more" href="guide.html#files">Read the guide <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="file-art"><div><span><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg> Mountain Notes.md</span><p>First light</p><p>In the pines</p><p>Above the clouds</p></div>
+          <div><span><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg> Travel Journal.md</span><b>In the pines</b><img src="../assets/summit.webp" width="2016" height="760" alt=""></div></div></div>
+      </article>
+      <article class="feature history" aria-label="3 / 4">
+        <div class="feature-copy">
+          <p class="kicker">Git</p>
+          <h3>See what changed.</h3>
+          <p>Review a diff, stage changes, commit and resolve text conflicts in the Version Control panel. It uses Git installed on your Mac. You choose when to sync.</p>
+          <a class="more" href="guide.html#git">Read the guide <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="diff-art"><div><svg class="icon git" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3.5A2.5 2.5 0 1 1 5 8.5a2.5 2.5 0 0 1 0-5ZM5 15.5A2.5 2.5 0 1 1 5 20.5a2.5 2.5 0 0 1 0-5ZM18 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM5 8.5v7M18 8.5c0 7-13 1-13 7"/></svg> main <span>Mountain Notes.md</span></div>
+          <p>　 ## In the pines</p><p>− Wind moves in the trees.</p><p>+ Pine needles rustle like rain.</p><div>+1 <em>−1</em></div></div></div>
+      </article>
+      <article class="feature export" aria-label="4 / 4">
+        <div class="feature-copy">
+          <p class="kicker">PDF and Word</p>
+          <h3>Ready to share.</h3>
+          <p>Send readers a PDF with bookmarks and editors a Word document with heading levels intact. Markfine remembers fonts, spacing and indents for each format.</p>
+          <a class="more" href="guide.html#export">Read the guide <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="export-art"><div><b>DOCX</b><strong>Mountain Notes</strong><i></i><i></i><i></i></div>
+          <div><b>PDF</b><strong>Mountain Notes</strong><img src="../assets/summit.webp" width="2016" height="760" alt=""><i></i><i></i></div></div></div>
+      </article>
+    </div>
+    <div class="dots" role="group" aria-label="Choose a feature">
+      <button aria-pressed="true" aria-label="Mermaid"></button><button aria-pressed="false" aria-label="Chapters and images"></button><button aria-pressed="false" aria-label="Git"></button><button aria-pressed="false" aria-label="PDF and Word"></button>
+    </div>
+  </div>
+</section>
+<section class="philosophy section-pad" id="philosophy">
+  <div class="wrap">
+    <div class="rise">
+      <p class="kicker">Design philosophy</p>
+      <h2>A little room for your words.</h2>
+    </div>
+    <div class="principles">
+        <div><svg class="icon feather" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21 16 8M5 19c-2-6 1-11 7-14 3-1.5 7-2 9-2-.3 5-1.3 8-3 10h-4l1.3 2c-2.5 3-6.7 4-10.3 4Z"/></svg><h3>Room for your words</h3><p>A link reveals its address when the cursor enters. Switch to Reading and the tabs and editing controls fold away.</p></div>
+        <div><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg><h3>One plain .md file</h3><p>Save your work where you like. Open your words in another editor, today or years from now.</p></div>
+        <div><svg class="icon lock" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 10h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg><h3>Write offline</h3><p>Write, format, draw diagrams and export documents offline on your Mac. No account required.</p></div>
+    </div>
+    <a class="more" href="https://github.com/chanjie/Markfine">Explore the source on GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</section>
+<section class="questions section-pad">
+  <div class="wrap">
+    <div><h2>Questions?</h2><a href="guide.html" class="more">Open the guide <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a></div>
+    <div>
+      <details><summary>Is Markfine free? Which Macs does it run on?</summary><p>Markfine is free to download. Its own code and documentation are available under the MIT License. One universal app includes Apple silicon and Intel builds. Check the release notes for system compatibility.</p></details>
+      <details><summary>Do I need to import my Markdown files?</summary><p>Open a .md file or folder with ⌘O and save in place with ⌘S. There is no library to set up. When moving a document, take its .assets folder along for local images.</p></details>
+      <details><summary>Can I make diagrams and export without internet access?</summary><p>Yes. Markdown layout, Mermaid rendering and PDF and Word export all run locally. Remote images, S3 storage and Git remote operations use a network connection.</p></details>
+      <details><summary>Can I switch to Markdown source while writing?</summary><p>Press ⌘/ while editing. Live and Source share the same text, selection and undo history. Press ⇧⌘R to read, then return to the view where you left off.</p></details>
+      <details><summary>What if macOS cannot verify the app?</summary><p>The preview is not notarized. Verify the GitHub release and the origin of the ZIP before following the prompts in System Settings → Privacy & Security. On a managed Mac, contact your administrator.</p></details>
+    </div>
+  </div>
+</section>
+<section class="endcap">
+  <img src="../assets/markfine.png" width="84" height="84" loading="lazy" alt="">
+  <h2>Start with a sentence.</h2>
+  <a class="pill" href="download.html"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>Download for Mac</a>
+  <p>Free and open source · Apple silicon and Intel</p>
+</section>
+</main>
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <a class="brand" href="index.html"><img src="../assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+      <div class="foot-links">
+        <a href="download.html">Download</a>
+        <a href="guide.html">User guide</a>
+        <a href="guide.html#shortcuts">Shortcuts</a>
+        <a href="guide.html#privacy">Privacy</a>
+        <a href="https://github.com/chanjie/Markfine/releases">Releases</a>
+        <a href="https://github.com/chanjie/Markfine/issues">Feedback</a>
+        <a href="https://github.com/chanjie/Markfine">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </div>
+    <div class="colophon"><span>© 2026 Markfine contributors</span><a href="https://github.com/chanjie/Markfine/blob/main/LICENSE">MIT License</a></div>
+  </div>
+</footer>
+</body>
+</html>

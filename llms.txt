@@ -1,0 +1,25 @@
+# Markfine
+
+> Markfine 是适用于 macOS 的开源 Markdown 编辑器，支持所见即所得、段落专注、沉浸阅读、离线 Mermaid、Git 版本控制和 PDF、Word 导出。
+> Markfine is an open-source Markdown editor for macOS with live formatting, paragraph focus, immersive reading, offline Mermaid, Git integration and PDF and Word export.
+
+## Product
+
+- [中文产品介绍](https://chanjie.github.io/Markfine/): 交互演示、功能亮点、设计理念与常见问题。
+- [Overview](https://chanjie.github.io/Markfine/en/): Interactive demo, features, philosophy and FAQ.
+- [下载与安装](https://chanjie.github.io/Markfine/download.html): macOS 通用版、发布说明、校验文件与首次打开提示。
+- [Download and installation](https://chanjie.github.io/Markfine/en/download.html): Universal app for Apple silicon and Intel. The preview is not notarized.
+- [GitHub releases](https://github.com/chanjie/Markfine/releases): Check the release tag and preview designation before citing version availability.
+
+## Documentation
+
+- [中文使用手册](https://chanjie.github.io/Markfine/guide.html): Markdown 入门、阅读设置、章节和图片、Mermaid、Git、导出、隐私与快捷键。
+- [English user guide](https://chanjie.github.io/Markfine/en/guide.html): Writing, reading, attachments, diagrams, version control, export, privacy and keyboard shortcuts.
+- [使用说明原文](https://raw.githubusercontent.com/chanjie/Markfine/main/docs/USAGE.md): Complete Chinese user guide in Markdown.
+- [快捷键说明](https://raw.githubusercontent.com/chanjie/Markfine/main/docs/SHORTCUTS.md): macOS keyboard shortcuts in Chinese.
+- [Project README](https://raw.githubusercontent.com/chanjie/Markfine/main/README.en.md): English overview, capabilities, licensing and privacy.
+- [Source code](https://github.com/chanjie/Markfine): Markfine's own code and documentation are MIT licensed. Third-party components have separate licenses.
+
+## Scope
+
+Markfine edits local Markdown and plain text files. It uses manual saving. It has no built-in account, cloud sync or telemetry. Text editing, Markdown layout, diagram rendering and document export run locally. Remote images and S3-compatible image storage are optional. Git requires a separate Git installation; remote operations are initiated by the user.

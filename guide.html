@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markfine 使用手册 – Markdown 写作、离线 Mermaid、Git、PDF 与 Word 导出</title>
+  <meta name="description" content="在 Mac 上使用 Markfine 写作与阅读。下载 Markdown 示例，了解图片和章节管理、渐进柔焦、Git 版本控制、离线 Mermaid、导出设置及常用快捷键。">
+  <meta name="theme-color" content="#f8faf6">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://chanjie.github.io/Markfine/guide.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://chanjie.github.io/Markfine/guide.html">
+  <link rel="alternate" hreflang="en" href="https://chanjie.github.io/Markfine/en/guide.html">
+  <link rel="alternate" hreflang="x-default" href="https://chanjie.github.io/Markfine/guide.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Markfine">
+  <meta property="og:title" content="Markfine 使用手册 – Markdown 写作、离线 Mermaid、Git、PDF 与 Word 导出">
+  <meta property="og:description" content="在 Mac 上使用 Markfine 写作与阅读。下载 Markdown 示例，了解图片和章节管理、渐进柔焦、Git 版本控制、离线 Mermaid、导出设置及常用快捷键。">
+  <meta property="og:url" content="https://chanjie.github.io/Markfine/guide.html">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="https://chanjie.github.io/Markfine/assets/share.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="雾林前的 Markfine 编辑窗口和山间手记">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="assets/markfine.png">
+  <link rel="apple-touch-icon" href="assets/markfine.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Markfine 使用手册 – Markdown 写作、离线 Mermaid、Git、PDF 与 Word 导出",
+      "name": "Markfine 使用手册 – Markdown 写作、离线 Mermaid、Git、PDF 与 Word 导出",
+      "description": "在 Mac 上使用 Markfine 写作与阅读。下载 Markdown 示例，了解图片和章节管理、渐进柔焦、Git 版本控制、离线 Mermaid、导出设置及常用快捷键。",
+      "url": "https://chanjie.github.io/Markfine/guide.html",
+      "inLanguage": "zh-CN",
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "Markfine",
+        "operatingSystem": "macOS",
+        "url": "https://chanjie.github.io/Markfine/"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Markfine",
+          "item": "https://chanjie.github.io/Markfine/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "使用手册",
+          "item": "https://chanjie.github.io/Markfine/guide.html"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body class="guide">
+<a class="skip" href="#main">跳到正文</a>
+<header class="topbar">
+  <div class="wrap top-inner">
+    <a class="brand" href="index.html"><img src="assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+    <nav aria-label="主导航" id="nav">
+      <a href="index.html#overview">概览</a>
+      <a href="index.html#features">功能亮点</a>
+      <a href="index.html#philosophy">设计理念</a>
+      <a href="guide.html" aria-current="page">使用手册</a>
+      <a href="https://github.com/chanjie/Markfine" class="github">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </nav>
+    <div class="utilities">
+      <a class="language" lang="en" href="en/guide.html" aria-label="English"><svg class="icon globe" aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 1 0 19 0 9.5 9.5 0 1 0-19 0M2.5 12h19M12 2.5c-5.5 4-5.5 15 0 19 5.5-4 5.5-15 0-19Z"/></svg>EN</a>
+      <a class="pill small" href="download.html">下载</a>
+      <button class="menu" type="button" aria-label="导航菜单" aria-expanded="false" aria-controls="nav"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+<main id="main">
+  <div class="guide-hero">
+    <div class="wrap">
+      <p class="kicker">Markfine · macOS</p>
+      <h1>使用手册</h1>
+      <p>从第一篇笔记到导出交稿，跟着示例走一遍。</p>
+      <a class="more" href="sample.md" download="Markfine-山间手记.md"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg> 下载示例文档 (.md)</a>
+    </div>
+  </div>
+  <div class="manual wrap">
+    <nav class="contents" aria-label="手册目录">
+      <a href="#start">第一篇笔记</a>
+      <a href="#editing">排版与源码</a>
+      <a href="#reading">专注与阅读</a>
+      <a href="#files">章节与图片</a>
+      <a href="#diagrams">离线绘制 Mermaid</a>
+      <a href="#git">用 Git 管理版本</a>
+      <a href="#export">导出 PDF 和 Word</a>
+      <a href="#privacy">本地处理与隐私</a>
+      <a href="#shortcuts">快捷键速查</a>
+    </nav>
+    <article>
+      <section id="start">
+        <h2>第一篇笔记</h2>
+        <p><a href="download.html">安装 Markfine</a> 后，按 <kbd>⌘N</kbd> 新建文档，或按 <kbd>⌘O</kbd> 打开现有文件或文件夹。用 <kbd>⌘S</kbd> 手动保存。首次保存时选择名称和位置，之后直接写回原文件。</p>
+        <p>试着输入下面几行。井号后留一个空格，标题就会放大。想检查原文，按 <kbd>⌘/</kbd>。</p>
+        <pre><code># 山间手记
+
+六点，雾还没散。
+
+- [x] 带上地图
+- [ ] 在山顶寄一张明信片</code></pre>
+        <p>标签上的圆点表示还有修改没保存。离开前按 <kbd>⌘S</kbd>，按住 <kbd>⌘Q</kbd> 约半秒退出。</p>
+      </section>
+      <section id="editing">
+        <h2>排版与源码</h2>
+        <p>在所见即所得视图中，直接改标题、列表和表格。把光标移进链接可编辑地址，移开时只显示标题。按住 ⌘ 单击可打开链接。</p>
+        <p>在普通空行开头输入 <code>/</code>，用上下键选择格式，按 Return 插入，按 Esc 取消。输入表格时，用 Tab 和 Shift-Tab 切换单元格，右键可插入或删除行列。</p>
+        <p>在底栏「编辑选项」或用 <kbd>⌘/</kbd> 在所见即所得和源代码间切换。两个视图保留同一份正文、选区和撤销历史。常见静态 HTML 可排版显示；直接打开 .html 文件会显示纯文本源码。</p>
+        <p>按 <kbd>⌘F</kbd> 在当前文档中查找。编辑时可切到替换，单处和全部替换都支持撤销。</p>
+      </section>
+      <section id="reading">
+        <h2>专注与阅读</h2>
+        <p>在底栏「编辑选项」打开专注编辑，选择经典置灰或渐进柔焦。柔焦强度可调为 0–100。继续输入时，当前段落会平滑移向视区中央；手动滚动时可以停在想看的地方。</p>
+        <p>按 <kbd>⇧⌘R</kbd> 进入只读模式，未保存的修改也能看到。上下键按内容结构滚动，左右键优先浏览溢出的代码或表格。按 Esc 返回编辑；如果查找面板还开着，先按一次 Esc 关闭它。</p>
+        <p>按 <kbd>⌘,</kbd> 打开「首选项 → 外观」。浅色外观下，编辑和阅读可分别选择纯白、纸质、牛皮纸或护眼背景，单独调整行距与缩放。中英文字体可分开设置。</p>
+        <p>在访达中选中 .md 或 .markdown 文件，按空格可快速查看排版。若系统使用其他预览，请检查 macOS 的快速查看扩展设置。此处 Mermaid 显示为源码。</p>
+      </section>
+      <section id="files">
+        <h2>章节与图片</h2>
+        <p>按 <kbd>⇧⌘L</kbd> 显示目录。右键标题可复制、剪切或删除整章，包含下一级标题及正文。将一章粘贴到另一篇 Markfine 文档，本地图片会复制到新文档的附件目录。</p>
+        <p>粘贴或拖入图片。新文档中的本地图片会在第一次保存时放到同级的 <code>山间手记.assets/</code> 目录。已有文档会直接写入附件，正文仍要手动保存。移动文件时请带上同名附件目录。</p>
+        <p>单击图片可编辑引用或调整显示比例。宽度也可写进原文，如 <code>![日出|600](sunrise.png)</code>，原图不变。需要托管图片时，可在「首选项 → 图片与存储」设置 S3 兼容服务。</p>
+        <p>文件被其他程序修改时，没有未保存编辑的文档可以自动刷新。若有未保存的编辑，先核对提示和磁盘内容，再决定是否刷新。</p>
+      </section>
+      <section id="diagrams">
+        <h2>离线绘制 Mermaid</h2>
+        <p>在 Markdown 中插入以 <code>mermaid</code> 标记的代码块。下面是一张从左向右的流程图。</p>
+        <pre><code>```mermaid
+flowchart LR
+  A[灵感] --&gt; B[草稿]
+  B --&gt; C[定稿]
+```</code></pre>
+        <p>点击图表，上方改源码，下方看结果。语法有误时会提示，并保留上次有效的图。点「放大查看」可拖动和独立缩放，用「保存 PNG…」按 100% 尺寸保存完整图表。</p>
+        <p>支持流程图、时序图、类图、状态图、ER 图和甘特图，六种图表都在本机渲染。</p>
+      </section>
+      <section id="git">
+        <h2>用 Git 管理版本</h2>
+        <p>先在 Mac 上安装 Git。打开仓库文件夹，也可从主页或 Git 面板克隆。若只打开单个文档，应用会根据文档位置判断所属仓库。</p>
+        <p>点击底栏缩放左侧的 Git 状态按钮，查看分支、标签和历史。选择「打开面板」，检查差异后暂存文件、填写说明并提交。</p>
+        <p>切换分支或拉取前先保存文档，核对远端和目标分支。遇到文本冲突，在面板里逐块检查合并内容，确认后再暂存提交。</p>
+      </section>
+      <section id="export">
+        <h2>导出 PDF 和 Word</h2>
+        <p>选择「文件 → 导出…」或按 <kbd>⇧⌘E</kbd>。选择 PDF 或 Word（DOCX），指定文件名、位置、字体、行距和首行缩进。</p>
+        <p>PDF 保留可展开、可跳转的章节书签。Word 保留标题层级，正文和表格可继续编辑，Mermaid 以图片嵌入。纸张主题、应用目录和行号只在应用中显示。</p>
+        <p>两种格式分别记住上次成功导出的排版。选择「恢复跟随首选项」可重新使用阅读行距和首选字体。</p>
+      </section>
+      <section id="privacy">
+        <h2>本地处理与隐私</h2>
+        <p>文档由你保存在本机选定的位置。正文编辑、排版、图表生成和文档导出在本机完成。Markfine 不提供账号或内置云同步，不向开发者上传文档、使用记录或诊断日志。</p>
+        <p>默认不加载普通远程图片。允许 HTTPS 图片会向图片服务器发起请求；配置 S3 后，图片由指定服务传输，凭据保存在系统钥匙串。Git 远端连接由你发起。</p>
+        <p>选择「Markfine → 检查更新…」查看新版说明。自动检查的开关在首选项里。</p>
+      </section>
+      <section id="shortcuts">
+        <h2>快捷键速查</h2>
+        <p>⌘ Command · ⌥ Option · ⌃ Control · ⇧ Shift</p>
+        <label class="filter"><svg class="icon search" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6"/></svg><input type="search" id="find-key" autocomplete="off" aria-label="筛选快捷键" placeholder="搜索操作或键位，如「导出」或 ⇧⌘E"></label>
+        <table class="key-table" aria-label="常用快捷键">
+          <tbody>
+            <tr><th scope="row">新建文档</th><td><kbd>⌘N</kbd></td></tr>
+            <tr><th scope="row">打开文件或文件夹</th><td><kbd>⌘O</kbd></td></tr>
+            <tr><th scope="row">保存</th><td><kbd>⌘S</kbd></td></tr>
+            <tr><th scope="row">关闭标签</th><td><kbd>⌘W</kbd></td></tr>
+            <tr><th scope="row">下一标签</th><td><kbd>⌃Tab</kbd></td></tr>
+            <tr><th scope="row">上一标签</th><td><kbd>⇧⌃Tab</kbd></td></tr>
+            <tr><th scope="row">查找</th><td><kbd>⌘F</kbd></td></tr>
+            <tr><th scope="row">下一个匹配</th><td><kbd>⌘G</kbd></td></tr>
+            <tr><th scope="row">撤销</th><td><kbd>⌘Z</kbd></td></tr>
+            <tr><th scope="row">重做</th><td><kbd>⇧⌘Z</kbd></td></tr>
+            <tr><th scope="row">标题 1–6</th><td><kbd>⌘1–6</kbd></td></tr>
+            <tr><th scope="row">普通段落</th><td><kbd>⌘0</kbd></td></tr>
+            <tr><th scope="row">加粗</th><td><kbd>⌘B</kbd></td></tr>
+            <tr><th scope="row">斜体</th><td><kbd>⌘I</kbd></td></tr>
+            <tr><th scope="row">插入链接</th><td><kbd>⌘K</kbd></td></tr>
+            <tr><th scope="row">行内代码</th><td><kbd>⌥⌘K</kbd></td></tr>
+            <tr><th scope="row">代码块</th><td><kbd>⌥⌘C</kbd></td></tr>
+            <tr><th scope="row">引用</th><td><kbd>⌥⌘Q</kbd></td></tr>
+            <tr><th scope="row">任务列表</th><td><kbd>⌥⌘X</kbd></td></tr>
+            <tr><th scope="row">插入表格</th><td><kbd>⌥⌘T</kbd></td></tr>
+            <tr><th scope="row">切换源代码</th><td><kbd>⌘/</kbd></td></tr>
+            <tr><th scope="row">切换阅读模式</th><td><kbd>⇧⌘R</kbd></td></tr>
+            <tr><th scope="row">显示或隐藏目录</th><td><kbd>⇧⌘L</kbd></td></tr>
+            <tr><th scope="row">显示或隐藏行号</th><td><kbd>⇧⌘N</kbd></td></tr>
+            <tr><th scope="row">恢复 100% 缩放</th><td><kbd>⌥⌘0</kbd></td></tr>
+            <tr><th scope="row">导出 PDF 或 Word</th><td><kbd>⇧⌘E</kbd></td></tr>
+            <tr><th scope="row">打印</th><td><kbd>⌘P</kbd></td></tr>
+            <tr><th scope="row">首选项</th><td><kbd>⌘,</kbd></td></tr>
+          </tbody>
+        </table>
+        <p id="no-keys" role="status" hidden>没有匹配的操作。试试更短的关键词。</p>
+      </section>
+      <div class="reference-links">
+        <a href="https://github.com/chanjie/Markfine/blob/main/docs/USAGE.md">仓库使用说明 <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        <a href="https://github.com/chanjie/Markfine/blob/main/docs/SHORTCUTS.md">完整快捷键表 <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <a class="brand" href="index.html"><img src="assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+      <div class="foot-links">
+        <a href="download.html">下载</a>
+        <a href="guide.html">使用手册</a>
+        <a href="guide.html#shortcuts">快捷键</a>
+        <a href="guide.html#privacy">隐私</a>
+        <a href="https://github.com/chanjie/Markfine/releases">版本记录</a>
+        <a href="https://github.com/chanjie/Markfine/issues">问题反馈</a>
+        <a href="https://github.com/chanjie/Markfine">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </div>
+    <div class="colophon"><span>© 2026 Markfine contributors</span><a href="https://github.com/chanjie/Markfine/blob/main/LICENSE">MIT License</a></div>
+  </div>
+</footer>
+</body>
+</html>

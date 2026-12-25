@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markfine – 轻量开源的 Mac Markdown 编辑器，专注写作与沉浸阅读</title>
+  <meta name="description" content="Markfine 是一款轻巧开源的 macOS Markdown 编辑器。直接在排版中写作，体验段落柔焦与沉浸阅读，离线绘制 Mermaid，管理 Git 版本，导出 PDF 和 Word。支持 Apple Silicon 与 Intel。">
+  <meta name="theme-color" content="#f8faf6">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://chanjie.github.io/Markfine/">
+  <link rel="alternate" hreflang="zh-CN" href="https://chanjie.github.io/Markfine/">
+  <link rel="alternate" hreflang="en" href="https://chanjie.github.io/Markfine/en/">
+  <link rel="alternate" hreflang="x-default" href="https://chanjie.github.io/Markfine/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Markfine">
+  <meta property="og:title" content="Markfine – 轻量开源的 Mac Markdown 编辑器，专注写作与沉浸阅读">
+  <meta property="og:description" content="Markfine 是一款轻巧开源的 macOS Markdown 编辑器。直接在排版中写作，体验段落柔焦与沉浸阅读，离线绘制 Mermaid，管理 Git 版本，导出 PDF 和 Word。支持 Apple Silicon 与 Intel。">
+  <meta property="og:url" content="https://chanjie.github.io/Markfine/">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="https://chanjie.github.io/Markfine/assets/share.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="雾林前的 Markfine 编辑窗口和山间手记">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="assets/markfine.png">
+  <link rel="apple-touch-icon" href="assets/markfine.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "Markfine",
+      "url": "https://chanjie.github.io/Markfine/",
+      "operatingSystem": "macOS",
+      "applicationCategory": "ProductivityApplication",
+      "description": "Markfine 是一款轻巧开源的 macOS Markdown 编辑器。直接在排版中写作，体验段落柔焦与沉浸阅读，离线绘制 Mermaid，管理 Git 版本，导出 PDF 和 Word。支持 Apple Silicon 与 Intel。",
+      "image": "https://chanjie.github.io/Markfine/assets/share.jpg",
+      "downloadUrl": "https://chanjie.github.io/Markfine/download.html",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "inLanguage": [
+        "zh-CN",
+        "en"
+      ],
+      "sameAs": "https://github.com/chanjie/Markfine",
+      "license": "https://github.com/chanjie/Markfine/blob/main/LICENSE",
+      "softwareHelp": "https://chanjie.github.io/Markfine/guide.html"
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Markfine 免费吗？支持哪些 Mac？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以免费下载使用。Markfine 自有代码和文档以 MIT 许可开源。通用安装包同时包含 Apple Silicon 和 Intel 版本，系统兼容信息请查看对应版本的发布说明。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "已有的 Markdown 文件需要导入吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "直接按 ⌘O 打开 .md 文件或文件夹，按 ⌘S 保存到原位置。无需建立资料库。移动带本地图片的文档时，请一并带上对应的 .assets 文件夹。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "断网后还能画图和导出文档吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以。Markdown 排版、Mermaid 图表、PDF 与 Word 导出都在本机完成。远程图片、S3 存储和 Git 远端操作需要网络。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "写到一半，能切回 Markdown 源码吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "编辑时按 ⌘/。所见即所得和源代码视图共用正文、选区与撤销历史。按 ⇧⌘R 可进入只读的阅读模式，返回后接着编辑。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "首次打开时，macOS 提示无法验证应用怎么办？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "当前试用版尚未公证。请先核对 GitHub 发布页和安装包来源，确认可信后再按“系统设置 → 隐私与安全性”中的提示批准。受管理的设备请联系管理员。"
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body class="index">
+<a class="skip" href="#main">跳到正文</a>
+<header class="topbar">
+  <div class="wrap top-inner">
+    <a class="brand" href="index.html"><img src="assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+    <nav aria-label="主导航" id="nav">
+      <a href="#overview">概览</a>
+      <a href="#features">功能亮点</a>
+      <a href="#philosophy">设计理念</a>
+      <a href="guide.html">使用手册</a>
+      <a href="https://github.com/chanjie/Markfine" class="github">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </nav>
+    <div class="utilities">
+      <a class="language" lang="en" href="en/index.html" aria-label="English"><svg class="icon globe" aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 1 0 19 0 9.5 9.5 0 1 0-19 0M2.5 12h19M12 2.5c-5.5 4-5.5 15 0 19 5.5-4 5.5-15 0-19Z"/></svg>EN</a>
+      <a class="pill small" href="download.html">下载</a>
+      <button class="menu" type="button" aria-label="导航菜单" aria-expanded="false" aria-controls="nav"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+<main id="main">
+<section class="hero" id="overview">
+  <div class="scenery" aria-hidden="true"><div class="mountains"></div><svg class="flock" viewBox="0 0 195 84" aria-hidden="true">
+      <path d="M0 54q10-1 16 6 5-10 18-12-12 5-17 15-1 1-3-1-4-6-14-8Z"/>
+      <path d="M42 32q7-2 13 3 3-7 13-8-9 3-11 10l-2 1q-6-6-13-6Z"/>
+      <path d="M67 70q9-1 14 4 6-4 12-3-7 1-11 5h-2q-6-5-13-6Z"/>
+      <path d="M108 13q7 0 10 4 4-4 12-3-8 1-11 5h-2q-3-4-9-6Z"/>
+      <path d="M103 45q8 0 11 4 5-7 12-6-7 2-11 8h-2q-4-5-10-6Z"/>
+      <path d="M160 31q5-1 9 3 3-4 9-4-5 1-8 5h-2q-3-3-8-4Z"/>
+      <path d="M181 6q4 0 6 2 3-4 8-4l-8 6q-3-3-6-4Z"/>
+    </svg></div>
+  <div class="intro">
+    <h1><img src="assets/wordmark.svg" alt="Markfine" width="556" height="120"><span class="sr-only">，macOS Markdown 编辑器</span></h1>
+    <p class="tagline">专注写作，沉浸阅读。</p>
+    <p class="summary">为 Mac 打造的轻量开源 Markdown 编辑器</p>
+    <div class="actions">
+      <a class="pill" href="download.html"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>下载 Mac 版</a>
+      <a class="pill ghost" href="guide.html" id="watch"><svg class="icon play" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0 10 10 0 0 0-20 0ZM10 7.9v8.2l6.6-4.1Z"/></svg>观看演示</a>
+    </div>
+  </div>
+  <div class="showcase" id="demo" aria-label="Markfine 界面交互演示" role="region">
+    <div class="mac" data-mode="live">
+      <div class="titlebar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <button class="sidebar-toggle" aria-label="显示或隐藏目录" aria-expanded="true" aria-controls="outline"><svg class="icon panel" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V6A1.5 1.5 0 0 1 4 4.5ZM9 5v14"/></svg></button>
+        <div class="filename">山间手记.md</div>
+        <div class="mode-icons">
+        <button data-view="source" aria-pressed="false" title="源代码" aria-label="源代码"><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg></button>
+        <button data-view="focus" aria-pressed="false" title="专注编辑" aria-label="专注编辑"><svg class="icon focus" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3m4-4h10"/></svg></button>
+        <button data-view="read" aria-pressed="false" title="沉浸阅读" aria-label="沉浸阅读"><svg class="icon book" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q5-2 10 1 5-3 10-1V5q-6-2-10 1Zm0 0v14"/></svg></button>
+        </div>
+      </div>
+      <div class="workspace">
+        <div class="outline" id="outline">
+          <strong><svg class="icon outline" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h.3M3 12h.3M3 19h.3M8 5h13M8 12h13M8 19h13"/></svg>目录</strong>
+          <button data-chapter="0" aria-pressed="true"><svg class="icon chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>山间手记</button>
+          <button data-chapter="1" aria-pressed="false">清晨入山</button>
+          <button data-chapter="2" aria-pressed="false">穿过松林</button>
+          <button data-chapter="3" aria-pressed="false">云海之上</button>
+          <button data-chapter="4" aria-pressed="false">归途</button>
+        </div>
+        <div class="paper-viewport">
+          <div class="journal">
+            <section>
+              <h3>山间手记</h3>
+              <p class="opening"><span id="sentence">六点，雾还没散。沿着溪流往上走，听见第一声鸟鸣。</span></p>
+              <img width="2016" height="760" alt="金色晨光越过松林与山谷" src="assets/summit.webp">
+            </section>
+            <section><h4>清晨入山</h4><p>溪水替我指路。走过最后一座木桥，山径就从脚下开始了。</p></section>
+            <section><h4>穿过松林</h4><p>树下的光很碎，踩过去，鞋尖一会儿亮，一会儿暗。</p></section>
+            <section><h4>云海之上</h4><p>站了一会儿才发现，脚下的云一直在往北走。</p></section>
+            <section><h4>归途</h4><p>下山时，我把那枚松果留在了路边的石头上。</p></section>
+          </div>
+          <div class="md-source" hidden>
+            <div><b># 山间手记</b><br><span id="plain">六点，雾还没散。沿着溪流往上走，听见第一声鸟鸣。</span><br><em>![山谷日出]</em>(山间手记.assets/sunrise.png)</div>
+            <div><b>## 清晨入山</b><br>溪水替我指路。走过最后一座木桥，山径就从脚下开始了。</div>
+            <div><b>## 穿过松林</b><br>树下的光很碎，踩过去，鞋尖一会儿亮，一会儿暗。</div>
+            <div><b>## 云海之上</b><br>站了一会儿才发现，脚下的云一直在往北走。</div>
+            <div><b>## 归途</b><br>下山时，我把那枚松果留在了路边的石头上。</div>
+          </div>
+        </div>
+      </div>
+      <div class="status">
+        <span>Markdown</span><span>UTF-8</span>
+        <button data-view="read" aria-pressed="false"><span>编辑模式</span><span>阅读模式</span><svg class="icon switch" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h17l-4-4m5 12H4l4 4"/></svg></button>
+        <span><svg class="icon git" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3.5A2.5 2.5 0 1 1 5 8.5a2.5 2.5 0 0 1 0-5ZM5 15.5A2.5 2.5 0 1 1 5 20.5a2.5 2.5 0 0 1 0-5ZM18 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM5 8.5v7M18 8.5c0 7-13 1-13 7"/></svg> main</span><span>100%</span>
+      </div>
+    </div>
+    <div class="tour" role="group" aria-label="演示切换">
+      <div class="modes">
+        <button data-view="live" aria-pressed="true" data-note="直接改写第一句话，再切到源代码，看看它在 Markdown 里的样子。"><svg class="icon pen" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1Z"/></svg>所见即所得</button>
+        <button data-view="source" aria-pressed="false" data-note="同一份正文，两种视图。在 Markfine 里按 ⌘/ 切换，选区和撤销历史都保留。"><svg class="icon code" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>源代码</button>
+        <button data-view="focus" aria-pressed="false" data-note="点选不同段落，看看焦点如何跟着你移到下一行。"><svg class="icon focus" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3m4-4h10"/></svg>专注编辑</button>
+        <button data-view="read" aria-pressed="false" data-note="收起编辑工具，换张纸重读一遍。在 Markfine 里按 ⇧⌘R 切换。"><svg class="icon book" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q5-2 10 1 5-3 10-1V5q-6-2-10 1Zm0 0v14"/></svg>沉浸阅读</button>
+      </div>
+      <button class="player" data-start="播放演示" data-stop="暂停演示" aria-label="播放演示">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" pathLength="100"/><path d="M16 12.5v15l12-7.5Z"/><path d="M14 13h4v14h-4zm8 0h4v14h-4Z"/></svg>
+      </button>
+    </div>
+    <p class="demo-note" aria-live="polite">直接改写第一句话，再切到源代码，看看它在 Markdown 里的样子。</p>
+  </div>
+</section>
+<section class="studio" id="features">
+  <div class="wrap">
+    <div class="studio-copy rise">
+      <p class="kicker">专注编辑</p>
+      <h2>写到哪，<br>焦点就在哪。</h2>
+      <p class="lead">正在写的段落保持清晰，其余文字渐渐淡去。点选纸上的句子，试试不同的柔焦强度。</p>
+      <label class="strength" for="strength">柔焦强度<output for="strength">50</output></label>
+      <input id="strength" type="range" min="0" max="100" value="50">
+      <p class="theme-title">页面外观 <span id="theme-name">纸质</span></p>
+      <div class="swatches" role="group" aria-label="试试不同的页面外观">
+          <button data-swatch="white" aria-label="纯白" title="纯白" aria-pressed="false"></button>
+          <button data-swatch="paper" aria-label="纸质" title="纸质" aria-pressed="true"></button>
+          <button data-swatch="kraft" aria-label="牛皮纸" title="牛皮纸" aria-pressed="false"></button>
+          <button data-swatch="green" aria-label="护眼" title="护眼" aria-pressed="false"></button>
+          <button data-swatch="dark" aria-label="深色" title="深色" aria-pressed="false"></button>
+      </div>
+      <a class="more" href="guide.html#reading">分别设置写作和阅读外观 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+    </div>
+    <div class="sheet" data-swatch="paper">
+      <div class="page-rule">山间手记<span>03</span></div>
+      <div class="sentences" role="group" aria-label="选择要聚焦的句子">
+          <button aria-pressed="false" style="--distance:2">走了很久，脚步慢下来。</button>
+          <button aria-pressed="false" style="--distance:1">光穿过松针，落在摊开的纸上。</button>
+          <button aria-pressed="true" style="--distance:0">这一刻，山里只剩下笔尖的声音。</button>
+          <button aria-pressed="false" style="--distance:1">一阵风吹过，翻到了下一页。</button>
+          <button aria-pressed="false" style="--distance:2">于是，我又多坐了一会儿。</button>
+      </div>
+      <div class="sheet-mark" aria-hidden="true">✦</div>
+    </div>
+  </div>
+</section>
+<section class="highlights section-pad" aria-labelledby="gallery-title">
+  <div class="wrap">
+    <div class="gallery-heading rise">
+      <h2 id="gallery-title">从草稿，到交稿。</h2>
+      <div class="arrows">
+        <button aria-label="上一项" disabled><svg class="icon prev" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button aria-label="下一项"><svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="track" tabindex="0" aria-labelledby="gallery-title">
+      <article class="feature diagrams" aria-label="1 / 4">
+        <div class="feature-copy">
+          <p class="kicker">Mermaid</p>
+          <h3>敲几行字，画一张图。</h3>
+          <p>上面改源码，下面看图。少写一个括号，上次画好的图还在。六种图表都能离线生成，也能单独存成 PNG。</p>
+          <a class="more" href="guide.html#diagrams">查看用法 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="graph-art"><div class="code-pane"><span>mermaid</span><code><b>flowchart</b> LR<br>  A[灵感] --&gt; B[草稿]<br>  B --&gt; C[定稿]</code></div>
+          <div class="flow"><span>灵感</span><i></i><span>草稿</span><i></i><span>定稿</span></div></div></div>
+      </article>
+      <article class="feature files" aria-label="2 / 4">
+        <div class="feature-copy">
+          <p class="kicker">章节与图片</p>
+          <h3>换篇文章，整章带走。</h3>
+          <p>在目录里复制一章，子章节也跟着走。粘贴到另一篇 Markfine 文档时，本地图片会一起进入新文档的附件目录。</p>
+          <a class="more" href="guide.html#files">查看用法 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="file-art"><div><span><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg> 山间手记.md</span><p>清晨入山</p><p>穿过松林</p><p>云海之上</p></div>
+          <div><span><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg> 旅行随笔.md</span><b>穿过松林</b><img src="assets/summit.webp" width="2016" height="760" alt=""></div></div></div>
+      </article>
+      <article class="feature history" aria-label="3 / 4">
+        <div class="feature-copy">
+          <p class="kicker">Git</p>
+          <h3>一字之差，看得见。</h3>
+          <p>在版本控制面板里对照修改、暂存和提交，也能处理文本冲突。使用 Mac 上已有的 Git，远端同步由你发起。</p>
+          <a class="more" href="guide.html#git">查看用法 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="diff-art"><div><svg class="icon git" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3.5A2.5 2.5 0 1 1 5 8.5a2.5 2.5 0 0 1 0-5ZM5 15.5A2.5 2.5 0 1 1 5 20.5a2.5 2.5 0 0 1 0-5ZM18 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM5 8.5v7M18 8.5c0 7-13 1-13 7"/></svg> main <span>山间手记.md</span></div>
+          <p>　 ## 穿过松林</p><p>− 风穿过树林。</p><p>+ 松针响成一片，像下了一场雨。</p><div>+1 <em>−1</em></div></div></div>
+      </article>
+      <article class="feature export" aria-label="4 / 4">
+        <div class="feature-copy">
+          <p class="kicker">导出 PDF 和 Word</p>
+          <h3>交稿，用对方的格式。</h3>
+          <p>给读者一份带章节书签的 PDF，给同事一份能继续改的 Word。两种格式分别记住你选的字体、行距和缩进。</p>
+          <a class="more" href="guide.html#export">查看用法 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="art" aria-hidden="true"><div class="export-art"><div><b>DOCX</b><strong>山间手记</strong><i></i><i></i><i></i></div>
+          <div><b>PDF</b><strong>山间手记</strong><img src="assets/summit.webp" width="2016" height="760" alt=""><i></i><i></i></div></div></div>
+      </article>
+    </div>
+    <div class="dots" role="group" aria-label="功能轮播">
+      <button aria-pressed="true" aria-label="Mermaid"></button><button aria-pressed="false" aria-label="章节与图片"></button><button aria-pressed="false" aria-label="Git"></button><button aria-pressed="false" aria-label="导出 PDF 和 Word"></button>
+    </div>
+  </div>
+</section>
+<section class="philosophy section-pad" id="philosophy">
+  <div class="wrap">
+    <div class="rise">
+      <p class="kicker">设计理念</p>
+      <h2>让文字回到文字。</h2>
+    </div>
+    <div class="principles">
+        <div><svg class="icon feather" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21 16 8M5 19c-2-6 1-11 7-14 3-1.5 7-2 9-2-.3 5-1.3 8-3 10h-4l1.3 2c-2.5 3-6.7 4-10.3 4Z"/></svg><h3>让界面适时退开</h3><p>写链接时，光标移入才展开地址。想通读一遍，切到阅读模式，标签和编辑控件就会收起。</p></div>
+        <div><svg class="icon file" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5zM14 3v5h5M8.5 12h7m-7 4h5"/></svg><h3>一篇文章，一个 .md 文件</h3><p>文件放在哪，由你决定。换个编辑器也能打开，今天写下的字，往后依然读得懂。</p></div>
+        <div><svg class="icon lock" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 10h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg><h3>安心离线写作</h3><p>无需注册账号。写作、排版、绘制图表和导出文档，都能在你的 Mac 上离线完成。</p></div>
+    </div>
+    <a class="more" href="https://github.com/chanjie/Markfine">在 GitHub 上查看源码 <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</section>
+<section class="questions section-pad">
+  <div class="wrap">
+    <div><h2>常见问题</h2><a href="guide.html" class="more">打开使用手册 <svg class="icon next" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></a></div>
+    <div>
+      <details><summary>Markfine 免费吗？支持哪些 Mac？</summary><p>可以免费下载使用。Markfine 自有代码和文档以 MIT 许可开源。通用安装包同时包含 Apple Silicon 和 Intel 版本，系统兼容信息请查看对应版本的发布说明。</p></details>
+      <details><summary>已有的 Markdown 文件需要导入吗？</summary><p>直接按 ⌘O 打开 .md 文件或文件夹，按 ⌘S 保存到原位置。无需建立资料库。移动带本地图片的文档时，请一并带上对应的 .assets 文件夹。</p></details>
+      <details><summary>断网后还能画图和导出文档吗？</summary><p>可以。Markdown 排版、Mermaid 图表、PDF 与 Word 导出都在本机完成。远程图片、S3 存储和 Git 远端操作需要网络。</p></details>
+      <details><summary>写到一半，能切回 Markdown 源码吗？</summary><p>编辑时按 ⌘/。所见即所得和源代码视图共用正文、选区与撤销历史。按 ⇧⌘R 可进入只读的阅读模式，返回后接着编辑。</p></details>
+      <details><summary>首次打开时，macOS 提示无法验证应用怎么办？</summary><p>当前试用版尚未公证。请先核对 GitHub 发布页和安装包来源，确认可信后再按“系统设置 → 隐私与安全性”中的提示批准。受管理的设备请联系管理员。</p></details>
+    </div>
+  </div>
+</section>
+<section class="endcap">
+  <img src="assets/markfine.png" width="84" height="84" loading="lazy" alt="">
+  <h2>写下第一句。</h2>
+  <a class="pill" href="download.html"><svg class="icon down" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>下载 Mac 版</a>
+  <p>免费开源 · 支持 Apple Silicon 和 Intel</p>
+</section>
+</main>
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-row">
+      <a class="brand" href="index.html"><img src="assets/markfine.png" width="34" height="34" alt="">Markfine</a>
+      <div class="foot-links">
+        <a href="download.html">下载</a>
+        <a href="guide.html">使用手册</a>
+        <a href="guide.html#shortcuts">快捷键</a>
+        <a href="guide.html#privacy">隐私</a>
+        <a href="https://github.com/chanjie/Markfine/releases">版本记录</a>
+        <a href="https://github.com/chanjie/Markfine/issues">问题反馈</a>
+        <a href="https://github.com/chanjie/Markfine">GitHub <svg class="icon north" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+    </div>
+    <div class="colophon"><span>© 2026 Markfine contributors</span><a href="https://github.com/chanjie/Markfine/blob/main/LICENSE">MIT License</a></div>
+  </div>
+</footer>
+</body>
+</html>
