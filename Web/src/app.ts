@@ -5,7 +5,7 @@ import { syntaxTree } from '@codemirror/language';
 import { markdownSourceHighlighting } from './markdown-source-highlighting';
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo, undo } from '@codemirror/commands';
 import { editorMarkdown } from './editor-language';
-import { activateImageSource, blockPreview, composition, navigateImageVertically } from './preview';
+import { activateImageSource, blockPreview, composition, navigateImageVertically, externalConflictRanges } from './preview';
 import { SaveMachine, protectClose, protectCloseAll, type Context } from './save-machine';
 import { formatTransaction, findMatch, replacementChanges, literalPattern, physicalFormatShortcut } from './commands';
 import { deletionTransaction } from './deletion';
@@ -1615,7 +1615,11 @@ export class EditorApplication {
     const item = this.active;
     this.renderNavigation();
     if (!item || item.textFile || item.unsupported) { byID('outline-empty').hidden = false; return; }
-    const headings = item.state.field(documentOutline), collapsed = this.collapsed.get(item.id) ?? new Set<number>();
+    const conflicts = externalConflictRanges(item.state);
+    const hidden = (heading: OutlineHeading) => conflicts.some(range => heading.from < range.to && heading.to > range.from);
+    const prune = (items: OutlineHeading[]): OutlineHeading[] => items.filter(heading => !hidden(heading))
+      .map(heading => ({ ...heading, children: prune(heading.children) }));
+    const headings = prune(item.state.field(documentOutline)), collapsed = this.collapsed.get(item.id) ?? new Set<number>();
     this.collapsed.set(item.id, collapsed);
     byID('outline-empty').hidden = headings.length > 0;
     const position = this.reading ? this.readingPosition : item.state.selection.main.head;

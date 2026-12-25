@@ -304,7 +304,7 @@ export function previewBlockRanges(state: EditorState): { from: number; to: numb
 interface PreviewDecorations { normal: DecorationSet; joins: DecorationSet }
 interface SourceRange { from: number; to: number }
 
-function externalConflictRanges(state: EditorState): SourceRange[] {
+export function externalConflictRanges(state: EditorState): SourceRange[] {
   const ranges: SourceRange[] = [];
   let start: number | undefined;
   for (let line = 1; line <= state.doc.lines; line++) {
