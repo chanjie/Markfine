@@ -73,7 +73,7 @@ export class GitUI {
   private composing = false;
   private commitText = '';
   private selected?: { id: string; group: Group };
-  private diff?: { id: string; staged: boolean; text: string; error: string };
+  private diff?: { id: string; staged: boolean; text: string; error: string; unsupported?: boolean };
   private history: Commit[] = [];
   private moreHistory = false;
   private conflict?: Conflict;
@@ -83,6 +83,7 @@ export class GitUI {
   private failed = false;
   private messageTimer?: number;
   private conflictDrafts = new Map<string, Conflict>();
+  private probeRequested = false;
 
   constructor(private readonly post: Post, private readonly chrome: (state: { root?: string; changes: GitFile[] }) => void,
               private readonly redress: () => void) {
@@ -97,6 +98,10 @@ export class GitUI {
       target.addEventListener('compositionend', () => { this.composing = false; });
     };
     watch(this.root); watch(get('git-home-clone')); watch(this.prompt);
+    document.addEventListener('pointerdown', event => {
+      const open = this.root.querySelector<HTMLDetailsElement>('.git-repo-actions[open]');
+      if (open && event.target instanceof Node && !open.contains(event.target)) open.removeAttribute('open');
+    }, true);
     this.renderHome();
   }
   closeMenu(): void { this.menu.close(); }
@@ -107,6 +112,10 @@ export class GitUI {
       if (incoming.current) {
         if (this.current?.contextID !== incoming.contextID) this.menu.close();
         this.current = incoming;
+        if (this.probeRequested) {
+          this.probeRequested = false;
+          this.message = t('仓库探测已完成。', 'Repository detection completed.'); this.failed = false;
+        }
         this.chrome({ root: ready(incoming) ? incoming.root : undefined, changes: ready(incoming) ? incoming.changes : [] });
         this.renderStatus();
       }
@@ -418,7 +427,6 @@ export class GitUI {
     const address = node('input'); address.type = 'text'; address.spellcheck = false; address.autocomplete = 'off';
     address.maxLength = 2048; address.placeholder = 'https://example.org/team/notebook.git'; address.value = form.address;
     address.setAttribute('aria-label', t('仓库地址', 'Repository Address')); address.dataset.gitFocus = 'clone-address';
-    const path = node('p', 'git-clone-path');
     const go = this.act(t('克隆', 'Clone'), () => { void this.clone(form, home); }, { primary: true });
     const row = node('div', 'git-clone-address'); row.append(address, go);
     const defaultParent = () => (home ? this.current : this.scope)?.documents || t('文稿', 'Documents');
@@ -435,9 +443,6 @@ export class GitUI {
       const parent = form.parent || defaultParent();
       // This is a text-only preview. Native validation supplies the exact
       // destination before a clone may begin.
-      const inferred = /(?:\/|:)([^/?#:\\]+)\/?$/.exec(form.address.trim())?.[1]?.replace(/\.git$/i, '') ?? '';
-      const folder = form.name.trim() || (inferred && !/[@\s]/.test(inferred) ? inferred : '…');
-      path.textContent = `${parent}/${folder}`;
       go.disabled = !!this.request || !form.address.trim();
       locationLabel.textContent = parent; locationLabel.title = parent; reset.hidden = !form.parent;
     };
@@ -446,7 +451,7 @@ export class GitUI {
       if (event.key === 'Enter' && !event.isComposing && !this.composing && !go.disabled) { event.preventDefault(); go.click(); }
     };
     location.append(node('span', '', t('克隆到', 'Clone to')), locationLabel, choose, reset);
-    wrapper.append(heading, row, location, path);
+    wrapper.append(heading, row, location);
     if (this.lastClone) {
       const completed = node('div', 'git-cloned');
       completed.append(node('span', '', this.lastClone.path), this.act(t('打开已克隆的仓库', 'Open Cloned Repository'), () => {
@@ -525,7 +530,10 @@ export class GitUI {
     }
     const actions = node('details', 'git-repo-actions');
     const actionList = node('div', 'git-repo-action-menu');
-    actionList.append(this.act(t('重新探测仓库', 'Detect Repository Again'), () => this.post('gitProbe'), { disabled: !!this.request || !this.scope?.start || this.scope !== this.current }));
+    actionList.append(this.act(t('重新探测仓库', 'Detect Repository Again'), () => {
+      this.probeRequested = true; this.message = ''; this.failed = false;
+      actions.removeAttribute('open'); this.post('gitProbe');
+    }, { disabled: !!this.request || !this.scope?.start || this.scope !== this.current }));
     if (repo) actionList.append(this.act(t('在访达中打开', 'Show in Finder'), () => { void this.command(repo, 'reveal'); }, { disabled: !!this.request }));
     actions.append(node('summary', '', t('仓库操作', 'Repository Actions')), actionList);
     if (!repo && this.scope?.state === 'uninitialized') toolbar.append(this.act(t('初始化仓库', 'Initialize Repository'), () => { void this.initialize(); }, { disabled: !!this.request, primary: true }));
@@ -576,7 +584,10 @@ export class GitUI {
       grid.append(nav, main); wrapper.append(grid);
     }
     if (this.message || this.request) wrapper.append(this.progress());
+    const previousMainScroll = this.root.querySelector<HTMLElement>('.git-panel-main')?.scrollTop ?? 0;
     this.replace(this.root, wrapper);
+    const nextMain = this.root.querySelector<HTMLElement>('.git-panel-main');
+    if (nextMain) nextMain.scrollTop = previousMainScroll;
     get<HTMLButtonElement>('close-git').disabled = !!this.request;
   }
   private async followCurrent(): Promise<void> {
@@ -625,9 +636,17 @@ export class GitUI {
     const diff = node('div', 'git-diff-pane');
     if (selected && selectedGroup) {
       const head = node('div', 'git-section-head'); head.append(node('strong', '', selected.path), node('small', '', groupName(selectedGroup)));
-       if (selected.conflict) head.append(this.act(t('处理冲突', 'Resolve Conflict'), () => { void this.openConflict(repo, selected); }, { disabled: locked, primary: true }));
+       if (selected.conflict) head.append(supportedTextPath(selected.path)
+         ? this.act(t('处理冲突', 'Resolve Conflict'), () => { void this.openConflict(repo, selected); }, { disabled: locked, primary: true })
+         : this.act(t('使用系统默认程序打开', 'Open with System Default'), () => { void this.openSystemFile(repo, selected); }, { disabled: locked, primary: true }));
        diff.append(head);
-       if (this.diff?.id === selected.id && this.diff.staged === (selectedGroup === 'staged')) {
+       if (this.diff?.unsupported) {
+         const unsupported = node('div', 'git-unsupported-preview');
+         unsupported.append(node('span', 'unsupported-icon', '◇'), node('h2', '', selected.path),
+           node('p', '', t('不受支持的文件类型', 'This file type is not supported')));
+         unsupported.append(this.act(t('使用系统默认程序打开', 'Open with System Default'), () => { void this.openSystemFile(repo, selected); }, { primary: true }));
+         diff.append(unsupported);
+       } else if (this.diff?.id === selected.id && this.diff.staged === (selectedGroup === 'staged')) {
         if (this.diff.error) diff.append(node('p', 'git-error', this.diff.error));
         else diff.append(this.diffRows(this.diff.text));
       }
@@ -650,7 +669,9 @@ export class GitUI {
   }
   private async selectFile(repo: Repository, file: GitFile, group: Group): Promise<void> {
      if (!supportedTextPath(file.path)) {
-       if (await this.command(repo, 'openFile', { targetID: file.id })) this.show(t('已使用系统默认程序打开。', 'Opened with the system default application.'));
+       this.selected = { id: file.id, group };
+       this.diff = { id: file.id, staged: group === 'staged', text: '', error: '', unsupported: true };
+       this.renderPanel();
        return;
      }
      this.selected = { id: file.id, group }; this.diff = undefined;
@@ -659,7 +680,10 @@ export class GitUI {
     if (this.selected?.id === file.id && this.selected.group === group) {
       this.diff = { id: file.id, staged: isStaged, text: String(result?.diff ?? ''), error: result ? '' : this.message };
       this.renderPanel();
-    }
+     }
+   }
+  private async openSystemFile(repo: Repository, file: GitFile): Promise<void> {
+    if (await this.command(repo, 'openFile', { targetID: file.id })) this.show(t('已使用系统默认程序打开。', 'Opened with the system default application.'));
   }
   private diffRows(text: string): HTMLElement {
     const view = node('pre', 'git-diff-body');
@@ -706,9 +730,8 @@ export class GitUI {
     }
   }
   private renderHistory(repo: Repository, main: HTMLElement): void {
-    main.append(node('h3', '', t('提交历史', 'Commit History')));
     const rows = this.history.length ? this.history : repo.history;
-    if (!rows.length) main.append(node('p', '', t('暂无提交记录。', 'No commits yet.')));
+    if (!rows.length) main.append(node('p', 'git-reference-empty', t('暂无提交记录。', 'No commits yet.')));
     for (const row of rows) main.append(this.act(`${row.commit.slice(0, 10)} · ${row.subject}`, () => { void this.switchTarget(repo, row); },
       { title: `${row.commit}\n${row.subject}`, disabled: !!this.request || !!repo.operation }));
     if (this.moreHistory || !this.history.length && repo.history.length === 10) main.append(this.act(t('查看更多', 'Show More'), () => {
@@ -716,14 +739,33 @@ export class GitUI {
     }, { disabled: !!this.request }));
   }
   private renderReferences(repo: Repository, main: HTMLElement): void {
-    main.append(node('h3', '', t('分支与 Tag', 'Branches & Tags')));
-    for (const type of ['branch', 'tag'] as const) {
-      const list = node('section', 'git-reference-list');
-      for (const item of this.referenceItems(repo, type)) {
-        if (item.header) { const heading = node('h4', '', item.label); heading.title = item.title ?? ''; list.append(heading); }
-        else if (item.run) list.append(this.act([item.label, item.note].filter(Boolean).join(' · '), item.run, { disabled: !!item.disabled || !!this.request, title: item.title }));
+    const renderGroup = (title: string, refs: Reference[], remote?: Remote) => {
+      const group = node('section', 'git-reference-group');
+      const heading = node('div', 'git-reference-group-head');
+      heading.append(node('span', '', title));
+      if (remote) heading.append(node('small', '', this.remoteStatus(remote)));
+      group.append(heading);
+      if (!refs.length) {
+        if (remote?.error) group.append(node('span', 'git-reference-empty', remote.error));
+        return group;
       }
-      main.append(list);
+      for (const ref of refs) {
+        const label = [ref.remote ? `${ref.remote}/${ref.name}` : ref.name, ref.current ? t('当前', 'Current') : ref.commit.slice(0, 8)].filter(Boolean).join(' · ');
+        group.append(this.act(label, () => { void this.switchTarget(repo, ref); },
+          { disabled: ref.current || !ref.commit || !!repo.operation || !!this.request, title: `${ref.name}\n${ref.commit}` }));
+      }
+      return group;
+    };
+    for (const type of ['branch', 'tag'] as const) {
+      const section = node('section', 'git-reference-section');
+      const header = node('div', 'git-reference-section-head');
+      header.append(node('strong', '', type === 'branch' ? t('分支', 'Branches') : 'Tag'));
+      header.append(this.act(t('刷新远端', 'Refresh Remote'), () => { void this.fetch(repo, '', true, type); },
+        { disabled: !!this.request || !repo.remotes.some(remote => remote.canFetch) }));
+      section.append(header, renderGroup(t('本地', 'Local'), repo.references.filter(ref => ref.type === type)));
+      for (const remote of repo.remotes) section.append(renderGroup(`${remote.name} · ${t('远程', 'Remote')}`,
+        remote.references.filter(ref => ref.type === type), remote));
+      main.append(section);
     }
   }
   private renderRemotes(repo: Repository, main: HTMLElement): void {

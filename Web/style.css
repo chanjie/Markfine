@@ -134,6 +134,17 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-panel-main { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; }
 .git-panel-nav { display:flex; align-items:center; gap:4px; overflow:auto hidden; border-bottom:1px solid var(--line); background:var(--canvas); }
 .git-panel-nav button,.git-reference-list button,.git-panel-main>button { display:flex; justify-content:space-between; width:100%; text-align:left; overflow-wrap:anywhere; }
+.git-reference-section { display:grid; gap:10px; }
+.git-reference-section + .git-reference-section { margin-top:18px; }
+.git-reference-section-head { display:flex; align-items:center; gap:8px; padding-bottom:5px; border-bottom:1px solid var(--line); }
+.git-reference-section-head strong { flex:1; font-size:14px; }
+.git-reference-section-head button { width:auto; border-color:var(--line); color:var(--accent); padding:3px 7px; font-size:10px; }
+.git-reference-group { display:grid; gap:3px; }
+.git-reference-group-head { display:flex; align-items:center; gap:8px; padding:0 4px; color:var(--muted); font-size:11px; }
+.git-reference-group-head span { flex:1; }
+.git-reference-group-head small { color:var(--muted); }
+.git-reference-group button { min-height:29px; border-color:transparent; }
+.git-reference-empty { padding:3px 4px; color:var(--muted); font-size:11px; }
 .git-panel-nav button { width:auto; flex:none; white-space:nowrap; }
 .git-panel-nav button.active { background:var(--wash); color:var(--accent); }
 .git-conflict-mode { display:flex; flex-direction:column; min-height:0; }
@@ -162,6 +173,10 @@ dialog.git-dialog { width:min(980px,80vw); height:min(720px,80vh); min-width:min
 .git-section-head strong { flex:1; overflow-wrap:anywhere; }
 .git-view-tabs { margin:4px 0; border-bottom:1px solid var(--line); }
 .git-panel-main pre { overflow:auto; margin:0; padding:7px; background:var(--canvas); white-space:pre-wrap; font:11px/1.6 "Menlo",monospace; }
+.git-unsupported-preview { display:flex; flex:1; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:40px 20px; color:var(--muted); text-align:center; }
+.git-unsupported-preview .unsupported-icon { font-size:42px; color:var(--accent); opacity:.45; }
+.git-unsupported-preview h2 { margin:0; color:var(--ink); font-size:18px; font-weight:500; }
+.git-unsupported-preview p { margin:0 0 8px; }
 .git-panel-main .git-diff-body { white-space:pre; }
 .git-diff-line { display:block; min-width:max-content; }
 .git-line-number { display:inline-block; min-width:4ch; color:var(--muted); user-select:none; }
