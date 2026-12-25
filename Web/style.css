@@ -374,7 +374,7 @@ body { position:relative; isolation:isolate; }
 .markdown-block pre { line-height:calc(1.7 * var(--line-spacing)); }
 .markdown-comment { color:var(--comment)!important; font-family:"SFMono-Regular","Menlo",monospace; font-size:.88em; font-style:italic; white-space:pre-wrap; overflow-wrap:anywhere; }
 .markdown-comment * { color:var(--comment)!important; }
-.external-conflict-block { margin:0; padding:10px 12px; border:1px solid var(--conflict-border); border-left:3px solid var(--conflict); border-radius:6px; background:var(--conflict-surface); color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 "SFMono-Regular","Menlo",monospace; }
+.external-conflict-block { margin:0; padding:10px 12px; border:1px solid var(--conflict-border); border-radius:6px; background:var(--conflict-surface); color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 "SFMono-Regular","Menlo",monospace; }
 .markdown-block pre.comment-block { padding:2px 4px; background:none; border-radius:0; font-size:.88em; line-height:var(--body-line-height); }
 /* Ordinary reading paragraphs keep the same line rhythm as wrapped text. */
 .reading-content p { margin-top:0; margin-bottom:0; }
