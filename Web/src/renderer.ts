@@ -389,7 +389,32 @@ function withoutComments(tokens: ReturnType<typeof markdown.parse>): ReturnType<
 
 /** Reading and output share the same comment-free rendering; editable source is untouched. */
 export function renderDocument(source: string, documentID: string, context: ReferenceContext = emptyReferences, interactiveImages = false): string {
-  return renderBlock(source, documentID, context, undefined, true, interactiveImages);
+  const blocks = conflictSourceBlocks(source);
+  if (!blocks.length) return renderBlock(source, documentID, context, undefined, true, interactiveImages);
+  let html = '', cursor = 0;
+  for (const block of blocks) {
+    if (cursor < block.from) html += renderBlock(source.slice(cursor, block.from), documentID, context, undefined, true, interactiveImages);
+    html += `<pre class="external-conflict-block">${markdown.utils.escapeHtml(source.slice(block.from, block.to).replace(/\n$/, ''))}</pre>\n`;
+    cursor = block.to;
+  }
+  if (cursor < source.length) html += renderBlock(source.slice(cursor), documentID, context, undefined, true, interactiveImages);
+  return html;
+}
+
+interface ConflictSourceBlock { from: number; to: number }
+function conflictSourceBlocks(source: string): ConflictSourceBlock[] {
+  const blocks: ConflictSourceBlock[] = [];
+  const lines = source.split('\n'); let offset = 0, start = -1;
+  for (const line of lines) {
+    const lineStart = offset, lineEnd = offset + line.length + (offset + line.length < source.length ? 1 : 0);
+    if (start < 0 && /^\s*<<<<<<<(?:\s|$)/.test(line)) start = lineStart;
+    else if (start >= 0 && /^\s*>>>>>>>(?:\s|$)/.test(line)) {
+      blocks.push({ from: start, to: lineEnd }); start = -1;
+    }
+    offset = lineEnd;
+  }
+  if (start >= 0) blocks.push({ from: start, to: source.length });
+  return blocks;
 }
 
 export function linkTarget(source: string, context: ReferenceContext = emptyReferences): string | null {

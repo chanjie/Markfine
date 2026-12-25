@@ -1596,7 +1596,8 @@ export class EditorApplication {
   private renderNavigation(): void {
     const item = this.active, files = byID('files-panel'), outline = byID('outline-panel');
     files.hidden = this.homeVisible || this.reading || !this.workspaceBrowser.root;
-    outline.hidden = !item || item.unsupported || item.textFile || !item.state.field(documentOutline, false)?.length;
+    outline.hidden = !item || item.unsupported || item.textFile || externalConflictRanges(item.state).length > 0 ||
+      !item.state.field(documentOutline, false)?.length;
     files.classList.toggle('collapsed', this.filesHidden); byID('files-content').inert = this.filesHidden;
     outline.classList.toggle('collapsed', this.outlineHidden); byID('outline').inert = this.outlineHidden;
     byID('hide-files').textContent = this.preferences.filesSide === 'left' ? '‹' : '›';
