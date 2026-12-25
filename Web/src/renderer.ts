@@ -33,7 +33,7 @@ markdown.block.ruler.before('html_block', 'markfine-comment-block', (state, star
   token.content = state.getLines(start, next, state.blkIndent, false).replace(/\n$/, ''); state.line = next; return true;
 });
 markdown.renderer.rules.markfine_comment_block = (tokens, index) => `<pre class="markdown-comment comment-block" data-source-line="${tokens[index].map?.[0] ?? 0}">${mappedText(markdown.utils.escapeHtml(tokens[index].content), tokens[index].meta)}</pre>\n`;
-markdown.block.ruler.before('html_block', 'markfine-conflict-block', (state, start, end, silent) => {
+markdown.block.ruler.before('paragraph', 'markfine-conflict-block', (state, start, end, silent) => {
   const from = state.bMarks[start] + state.tShift[start];
   if (!state.src.startsWith('<<<<<<<', from)) return false;
   let next = start + 1, close = -1;
