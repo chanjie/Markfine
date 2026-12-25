@@ -110,6 +110,15 @@ public actor ImageStore {
             documents[id] = document
         }
     }
+    /// A verified Markdown rename does not move the old assets folder or alter
+    /// any existing relative references. Future assets follow the new filename.
+    public func renameDocument(_ id: String, from previous: URL, to url: URL, parentIdentity: FileIdentity?) throws {
+        guard var document = documents[id], document.url == previous,
+              previous.deletingLastPathComponent().path == url.deletingLastPathComponent().path,
+              try Self.documentDirectory(url, parentIdentity: parentIdentity) == document.directory else { throw ImageStoreFailure.denied }
+        document.url = url
+        documents[id] = document
+    }
 
     /// Materialize one explicitly copied local file off the UI actor, before
     /// staging or uploading. Retries then use the same immutable bytes.

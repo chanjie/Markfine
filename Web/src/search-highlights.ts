@@ -66,7 +66,7 @@ export class SearchHighlights {
   private current?: () => Range | undefined;
   private timer = 0;
 
-  constructor(private scope: () => HTMLElement) {
+  constructor(private scope: () => HTMLElement, private multilineRanges?: (query: string) => Iterable<Range>) {
     const main = document.getElementById('main')!;
     new MutationObserver(() => this.schedule()).observe(main, { childList: true, subtree: true, characterData: true });
     main.addEventListener('scroll', () => this.schedule(), { capture: true, passive: true });
@@ -116,12 +116,19 @@ export class SearchHighlights {
     };
     const current = this.current?.();
     const ranges: Range[] = [];
-    for (const group of textGroups(scope, include)) {
-      for (const range of textRanges(group, this.query)) {
+    if (reader && this.query.includes('\n') && this.multilineRanges) {
+      for (const range of this.multilineRanges(this.query)) {
         if (ranges.length >= paintedRangeLimit) break;
         ranges.push(range);
       }
-      if (ranges.length >= paintedRangeLimit) break;
+    } else {
+      for (const group of textGroups(scope, include)) {
+        for (const range of textRanges(group, this.query)) {
+          if (ranges.length >= paintedRangeLimit) break;
+          ranges.push(range);
+        }
+        if (ranges.length >= paintedRangeLimit) break;
+      }
     }
     api.set('markfine-matches', new Constructor(...ranges));
     const emphasized = new Constructor(...(current ? [current] : []));

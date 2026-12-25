@@ -6,7 +6,7 @@ import WebKit
 
 @MainActor
 final class DocumentOutputController: NSObject {
-    enum Result { case cancelled, exported(URL), printed }
+    enum Result { case cancelled, exported(URL, warning: String?), printed(warning: String?) }
     private(set) var busy = false
     private let settings: ApplicationSettings
     private var savePanel: NSSavePanel?
@@ -52,7 +52,8 @@ final class DocumentOutputController: NSObject {
             var images: [String: ExportImage] = [:]
             for item in result["images"] as? [[String: Any]] ?? [] {
                 guard let src = item["key"] as? String, let encoded = item["data"] as? String, let comma = encoded.firstIndex(of: ","), let data = Data(base64Encoded: String(encoded[encoded.index(after: comma)...])), let width = item["width"] as? Double, let height = item["height"] as? Double else { throw DocumentExportFailure.invalidImage }
-                images[src] = ExportImage(data: data, width: width, height: height)
+                let format: ExportImage.Format = encoded.hasPrefix("data:image/gif;") ? .gif : .png
+                images[src] = ExportImage(data: data, width: width, height: height, format: format)
             }
             let data = try await Task.detached { try WordDocument.data(nodes: nodes, options: options, images: images) }.value
             try data.write(to: target, options: .atomic)
@@ -61,7 +62,18 @@ final class DocumentOutputController: NSObject {
         if let selectedLayout, let selectedDraft {
             settings.recordSuccessfulExport(activeFormat, layout: selectedLayout, followingPreferences: selectedDraft.followingPreferences, baseline: selectedDraft.baseline)
         }
-        return target.map(Result.exported) ?? .printed
+        var warnings: [String] = []
+        if (result["missingImages"] as? Int ?? 0) > 0 {
+            warnings.append(settings.text("导出已完成，但有图片未加载。文档中已保留图片占位提示。", "Export completed, but some images could not be loaded. Image placeholders are included in the document."))
+        }
+        if (result["gifFallback"] as? Int ?? 0) > 0 {
+            warnings.append(settings.text("部分 GIF 无法安全嵌入，已使用静态首帧。", "Some GIFs could not be safely embedded; their first frames were used."))
+        }
+        if result["htmlFormattingFallback"] as? Bool == true {
+            warnings.append(settings.text("部分 HTML 样式或结构在 Word 中已简化，正文仍保留。", "Some HTML formatting or structure was simplified in Word. The content was retained."))
+        }
+        let warning = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
+        return target.map { .exported($0, warning: warning) } ?? .printed(warning: warning)
     }
     private func draft(for format: ExportFormat) -> ExportLayoutDraft {
         if let draft = drafts[format] { return draft }
@@ -140,14 +152,27 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
     func prepare(snapshot: [String: Any], options: ExportOptions, word: Bool, image: (String) async throws -> LocalImage) async throws -> [String: Any] {
         guard options.valid, let html = snapshot["html"] as? String, html.utf8.count <= 32 * 1024 * 1024,
               let references = snapshot["resources"] as? [String], references.count <= 512, references.allSatisfy({ $0.utf16.count <= 8192 }) else { throw DocumentExportFailure.tooLarge }
-        var resourceImages: [String: String] = [:], inputBytes = 0, outputBytes = 0, pixels = 0.0
+        var resourceImages: [String: String] = [:], gifKeys: [String: String] = [:], gifs: [String: ExportImage] = [:]
+        var inputBytes = 0, outputBytes = 0, pixels = 0.0, gifFallback = 0
         for reference in Set(references) {
-            let local = try await image(reference); inputBytes += local.data.count
+            let local: LocalImage
+            do { local = try await image(reference) } catch { continue }
+            inputBytes += local.data.count
             guard inputBytes <= 64 * 1024 * 1024 else { throw DocumentExportFailure.tooLarge }
-            let raster = try await Task.detached { try ExportRaster.png(local.data) }.value
+            let raster: ExportImage
+            do { raster = try await Task.detached { try ExportRaster.png(local.data) }.value }
+            catch DocumentExportFailure.tooLarge { throw DocumentExportFailure.tooLarge }
+            catch { continue }
             outputBytes += raster.data.count; pixels += raster.width * raster.height
             guard outputBytes <= 96 * 1024 * 1024, pixels <= 32_000_000 else { throw DocumentExportFailure.tooLarge }
             resourceImages[reference] = "data:image/png;base64," + raster.data.base64EncodedString()
+            if word && local.mime == "image/gif" {
+                if let raw = try? await Task.detached(operation: { try ExportRaster.gif(local.data) }).value,
+                   outputBytes + raw.data.count <= 96 * 1024 * 1024 {
+                    let key = UUID().uuidString; gifKeys[reference] = key; gifs[key] = raw
+                    outputBytes += raw.data.count
+                } else { gifFallback += 1 }
+            }
         }
         let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent(); config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isFraudulentWebsiteWarningEnabled = false
@@ -172,7 +197,21 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
             }
             view.loadHTMLString(page, baseURL: nil)
         }
-        let result = try await view.callAsyncJavaScript(Self.snapshotScript, arguments: ["html": html, "resourceImages": resourceImages, "word": word], in: nil, contentWorld: .page) as? [String: Any] ?? [:]
+        let bindings = snapshot["imageBindings"] as? [[String: String]] ?? []
+        var resourceLabels: [String: String] = [:]
+        for binding in bindings { if let resource = binding["resource"], let label = binding["source"], label.utf8.count <= 12_000 { resourceLabels[resource] = label } }
+        var result = try await view.callAsyncJavaScript(Self.snapshotScript, arguments: ["html": html, "resourceImages": resourceImages,
+            "word": word, "gifKeys": gifKeys, "resourceLabels": resourceLabels], in: nil, contentWorld: .page) as? [String: Any] ?? [:]
+        if var images = result["images"] as? [[String: Any]] {
+            for index in images.indices {
+                if let key = images[index]["gifKey"] as? String, let gif = gifs[key] {
+                    images[index]["data"] = "data:image/gif;base64," + gif.data.base64EncodedString()
+                    images[index]["width"] = gif.width; images[index]["height"] = gif.height
+                }
+            }
+            result["images"] = images
+        }
+        result["gifFallback"] = gifFallback
         pageBreaks = result["breaks"] as? [Double] ?? []
         headings = (result["headings"] as? [[String: Any]] ?? []).compactMap { item in
             guard let level = item["level"] as? Int, (1...6).contains(level), let title = item["title"] as? String,
@@ -250,16 +289,31 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
     const article = document.querySelector('article');
     const template = document.createElement('template'); template.innerHTML = html;
     if (template.content.querySelectorAll('img,svg image').length > 512) throw Error('Too many image references');
+    let missingImages = template.content.querySelectorAll('.image-placeholder').length;
+    const missing = (node, source) => {
+      const placeholder = document.createElement('span'); placeholder.className = 'image-placeholder';
+      placeholder.textContent = '[图片未加载 / Image unavailable] ' + (node.getAttribute('alt') || '') + (Object.hasOwn(resourceLabels, source) ? ' · ' + resourceLabels[source] : '');
+      const target = node.tagName.toLowerCase() === 'img' ? node : node.closest('svg');
+      if (target?.parentNode) { target.replaceWith(placeholder); missingImages++; }
+    };
     for (const node of template.content.querySelectorAll('img,svg image')) {
+      if (!template.content.contains(node)) continue;
       const attribute = node.tagName.toLowerCase() === 'img' ? 'src' : node.hasAttribute('href') ? 'href' : 'xlink:href';
       const source = node.getAttribute(attribute) || '';
-      if (Object.hasOwn(resourceImages,source)) node.setAttribute(attribute, resourceImages[source]);
-      else if (!source.startsWith('data:image/') && !source.startsWith('#')) throw Error('Image outside export permissions');
+      if (Object.hasOwn(resourceImages,source)) {
+        node.setAttribute(attribute, resourceImages[source]);
+        if (Object.hasOwn(gifKeys,source) && node.tagName.toLowerCase() === 'img') node.dataset.outputGif = gifKeys[source];
+      } else if (!source.startsWith('data:image/') && !source.startsWith('#')) missing(node, source);
     }
     article.append(template.content);
+    for (const details of article.querySelectorAll('.safe-html-block details')) details.open = true;
     await document.fonts.ready;
-    for (const node of article.querySelectorAll('svg image')) { const image = new Image(); image.src = node.getAttribute('href') || node.getAttribute('xlink:href'); await image.decode(); }
-    await Promise.all([...article.querySelectorAll('img')].map(image => image.decode()));
+    for (const node of article.querySelectorAll('svg image')) {
+      if (!node.isConnected) continue;
+      const image = new Image(); image.src = node.getAttribute('href') || node.getAttribute('xlink:href');
+      try { await image.decode(); } catch { missing(node, ''); }
+    }
+    await Promise.all([...article.querySelectorAll('img')].map(image => image.decode().catch(() => missing(image, ''))));
     if (!word) {
       const origin = article.getBoundingClientRect().top, height = Math.max(1,article.getBoundingClientRect().height);
       if (height > 930520) throw Error('Document exceeds 1000 output pages');
@@ -289,7 +343,7 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
         y:Math.max(0,element.getBoundingClientRect().top-origin)
       })).filter(item => item.title);
       if (headings.length > 20000) throw Error('Too many headings');
-      return {nodes:[],images:[],breaks,headings};
+      return {nodes:[],images:[],breaks,headings,missingImages};
     }
     let pixels = 0, bytes = 0, rasterPixels = 0;
     const budget = (width,height,length) => { pixels += width * height; bytes += length; if (pixels > 32000000 || bytes > 134217728) throw Error('Export images exceed the output budget'); };
@@ -311,11 +365,13 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
       const output = await raster(image); image.src = output.src; image.width = width; image.height = height; svg.replaceWith(image);
     }
     const images = [], keys = new Map();
+    const imageIdentity = image => image.dataset.outputGif || image.src;
     for (const image of article.querySelectorAll('img')) {
-      if (keys.has(image.src)) continue;
+      const identity = imageIdentity(image);
+      if (keys.has(identity)) continue;
       await image.decode(); budget(image.naturalWidth,image.naturalHeight,image.src.length);
-      const key = 'image-' + (images.length + 1); keys.set(image.src,key);
-      images.push({key,data:image.src,width:image.naturalWidth,height:image.naturalHeight});
+      const key = 'image-' + (images.length + 1); keys.set(identity,key);
+      images.push({key,data:image.src,width:image.naturalWidth,height:image.naturalHeight,gifKey:image.dataset.outputGif || ''});
     }
     await Promise.all([...article.querySelectorAll('img')].map(image => image.decode()));
     const convert = node => {
@@ -323,13 +379,16 @@ final class DocumentPrintRenderer: NSObject, WKNavigationDelegate {
       if (!(node instanceof Element)) return null;
       if (node.tagName === 'INPUT') return { tag:'#text', text:node.checked ? '☑ ' : '☐ ' };
       const value = { tag:node.tagName.toLowerCase(), children:[...node.childNodes].map(convert).filter(Boolean) };
-      if (value.tag === 'img') { value.src = keys.get(node.src); value.text = node.alt; if(node.hasAttribute('width'))value.width=Number(node.getAttribute('width')); }
+      if (value.tag === 'img') { value.src = keys.get(imageIdentity(node)); value.text = node.alt; if(node.hasAttribute('width'))value.width=Number(node.getAttribute('width')); }
       if (value.tag === 'a') value.href = node.getAttribute('href');
       if (value.tag === 'ol') value.start = Number(node.getAttribute('start') || 1);
       if (node.style.textAlign) value.align = node.style.textAlign;
       if (value.tag === 'p' && node.classList.contains('output-image-block')) value.align = 'center';
       return value;
     };
-    return {nodes:[...article.childNodes].map(convert).filter(Boolean),images,html:article.innerHTML};
+    const htmlFormattingFallback = [...article.querySelectorAll('.safe-html-inline,.safe-html-block *')].some(element =>
+      element.hasAttribute('style') || element.hasAttribute('rowspan') || element.hasAttribute('colspan') ||
+      /^(CAPTION|COLGROUP|DETAILS|SUMMARY|FIGCAPTION|RUBY|RT|RP|MARK|Q|ABBR|SMALL|SUB|SUP|KBD|SAMP|VAR)$/.test(element.tagName));
+    return {nodes:[...article.childNodes].map(convert).filter(Boolean),images,html:article.innerHTML,missingImages,htmlFormattingFallback};
     """
 }

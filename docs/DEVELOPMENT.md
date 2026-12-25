@@ -112,6 +112,9 @@ python3 Scripts/release.py Dist/<最终构建目录>/<本次构建> --notes <本
 - 原生发送`imageStorage`只包含粘贴位置和已配置图片根地址，不传凭据。S3配置只能原生表单写入；`resolvePaste(retry|local)`仅能处理已失败待决的同一图片任务。待决任务保留原剪贴板图片数据，重试不重新读取系统剪贴板；运行中配置变化取消旧上传，迟到回执按代次拒绝。
 - 标签关闭使用带 revision 的 `closeDocument/closeReceipt`。全部关闭使用原生请求、Web 逐文档决策、最终短冻结与 `closeAllResult/closeAllReceipt`；保存/图片/新输入均不得绕过确认。
 - 新命令必须同时更新原生 schema、Web 发送/接收、失效/重放处理及接口说明，不能允许文档传任意路径或扩展成系统命令通道。
+- Git 面板使用 `gitState`、`gitCommand`、`gitReceipt`、`gitRetain` 和 `gitCancel`。原生决定探测起点与仓库身份；Web 持仓库代次、快照和不透明文件／引用／远端票据。克隆接收地址和单个目标名称，父目录由原生选择或取系统文稿目录。引用切换、拉取和冲突写回先获取文档锁，释放后沿外部同步流程刷新。Git 输出是文本数据；不通过 shell 拼接命令，也不随应用打包 Git。
+- 克隆先获取引用，再在私有目标目录复核 Git 配置并检出。常规本地命令不运行外部过滤器；检出前检查涉及的路径。在配置外部合并驱动的仓库中，应用内拉取只做快进；需要该驱动处理分歧时由用户使用外部 Git 工具。冲突处理保留标准 Git 标记之外的磁盘编辑，无法对应索引的冲突块拒绝写回。
+- 外部文件事件先合并，`FileDocumentStore.inspectExternal` 在确认可能变化时读取稳定快照。`reloadDocument` 携带文档 ID、客户端 revision、候选基线、实际编码及原文。Web 核对本地修订和任务之后替换；原生仅为已接受的候选更新基线。相同内容的磁盘元数据变化不会重置编辑状态。
 - 导航消息 `rememberPosition(documentID,mode,line,fraction)` 只存行／块比例，路径由原生登记文档提供，批准关闭后持久化；装载 `resume` 供5秒显式跳转。最近记录由原生发送 `recentLocations` 带不透明条目ID和仅用于呈现的 `directory` 布尔值；该值来自已登记的文件 URL 目录标记，绘制图标不访问记录里的目标。`openRecent(entryID)`、`removeRecent(entryIDs)` 不接受路径；`clearRecent` 清除两类来源，`home` 清空活动标题但不关闭文档或文件夹；清除位置记录发送 `clearPositions`。
 - `exportDocument(documentID,printing,mode)` 只由菜单／用户动作触发，`mode`仅接受edit／source／read供打印选择当前呈现的行距基准，不能接收任意排版值或路径；PDF／Word导出始终以阅读行距为默认，独立读取各自记忆的配置。原生系统面板决定输出URL。原生调用 `exportSnapshot(id)` 获取 `{html,resources}`，图片仍经同文档 ImageStore 授权读取并经ImageIO尺寸预检和后台有界转换；独立非持久静态WebView通过DOM属性替换内嵌资源，不能正则扫描／全局替换文档文字。等待字体／图片／图表完成后输出。
 - DOCX以语义树生成OOXML和去重内嵌图片，只跨进程回传短图片ID及各图片的一份编码；编号先写全部abstractNum再写num。PDF不生成Word对象树，按可见文字行、图片／图表及表格行计算有限分页边界，再由WebKit逐区域生成保留文本的PDF、CoreGraphics合成带页边距的A4，并以PDFKit按标题和分页坐标生成书签；不用整页截图替代正文。系统打印使用生成的PDF经PDFKit呼出面板，不直接循环WebKit的NSPrintOperation。

@@ -8,7 +8,7 @@ import { t } from './localization';
 import { pairedPunctuation } from './paired-punctuation';
 import { formatTransaction } from './commands';
 import { tableCellWriteback } from './markdown-input-state';
-import { navigateContextMenu } from './context-menu';
+import { contextMenu, contextSelectionFilter, type MenuAction } from './context-menu';
 
 export interface TableCell { from: number; to: number; text: string }
 export interface TableRow { cells: TableCell[]; header: boolean }
@@ -161,10 +161,10 @@ export function navigateTable(view: EditorView, direction: 'left' | 'right' | 'u
 }
 class TableController {
   rows: TableRow[] = []; views: EditorView[] = []; syncing = false;
-  private source = ''; private from = 0; private menu?: HTMLElement; private menuEvents?: AbortController; private dialog?: HTMLDialogElement;
-  private menuFocus?: HTMLElement;
+  private source = ''; private from = 0; private dismissContext?: () => void; private dialog?: HTMLDialogElement;
   private selection?: {r1:number;c1:number;r2:number;c2:number}; private drag?:{r:number;c:number}; private lastCell?:{r:number;c:number}; private selectionEvents=new AbortController();
-  constructor(readonly parent: EditorView, readonly element: HTMLElement, source: string, from: number) {
+  constructor(readonly parent: EditorView, readonly element: HTMLElement, source: string, from: number,
+              readonly html?: Parameters<typeof cellInlinePresentation>[0]) {
     element.addEventListener('focusin', () => element.classList.add('table-active'));
     element.addEventListener('focusout', () => queueMicrotask(() => {
       const head = this.parent.state.selection.main.head;
@@ -194,6 +194,16 @@ class TableController {
     return {markdown:tableSelectionMarkdown(this.rows,s.r1,s.c1,s.r2,s.c2,alignment),from:this.from,to:this.end,syntheticHeader:Math.min(s.r1,s.r2)>0,clear:cells.map(cell=>({from:cell.from,to:cell.to,insert:''}))};
   }
   get hasRange():boolean{return !!this.selection;}
+  dropPosition(target: Element, point: { x: number; y: number }): number | undefined {
+    const cell = target.closest<HTMLElement>('td[data-row],th[data-row]');
+    if (!cell || !this.element.contains(cell)) return;
+    const row = Number(cell.dataset.row), column = Number(cell.dataset.column);
+    const index = this.rows.slice(0, row).reduce((total, value) => total + value.cells.length, 0) + column;
+    const view = this.views[index], source = this.rows[row]?.cells[column];
+    if (!view || !source) return;
+    const position = view.posAtCoords(point, false);
+    return source.from + escapeTablePipes(view.state.sliceDoc(0, position)).length;
+  }
   private focusRange(){const s=this.selection;if(!s)return;const first=this.rows[Math.min(s.r1,s.r2)]?.cells[Math.min(s.c1,s.c2)];if(first)this.parent.dispatch({selection:EditorSelection.cursor(first.from)});this.parent.focus();}
   textSelection():{from:number;to:number;selected:boolean}|undefined{
     const cells=this.rows.flatMap(row=>row.cells),index=this.views.findIndex(child=>child.dom.contains(document.activeElement));
@@ -248,7 +258,7 @@ class TableController {
         for (const cell of row.cells) {
           const td = document.createElement(row.header ? 'th' : 'td'); td.dataset.row = String(rows.indexOf(row)); td.dataset.column = String(row.cells.indexOf(cell)); tr.append(td);
           const index = this.views.length;
-          const view = new EditorView({ parent: td, state: EditorState.create({ doc: cell.text, extensions: [editorMarkdown(), cellInlinePresentation(), EditorView.lineWrapping, pairedPunctuation(), editorCaret(),
+          const view = new EditorView({ parent: td, state: EditorState.create({ doc: cell.text, extensions: [editorMarkdown(), cellInlinePresentation(this.html), EditorView.lineWrapping, pairedPunctuation(), editorCaret(), contextSelectionFilter,
             EditorView.editorAttributes.of({ class: 'table-cell-editor' }), EditorView.contentAttributes.of({ 'aria-label': row.header ? t('表头单元格', 'Table header cell') : t('表格单元格', 'Table cell') }),
             EditorState.transactionFilter.of(transaction => transaction.docChanged && (this.parent.state.readOnly || /[\r\n]/.test(transaction.newDoc.toString())) ? [] : transaction),
               keymap.of([{ key: 'Tab', run: () => this.move(index, 1) }, { key: 'Shift-Tab', run: () => this.move(index, -1) },
@@ -373,17 +383,21 @@ class TableController {
     this.dismissMenu(); this.parent.dispatch({ ...spec, annotations: isolateHistory.of('full') });
     if (action === 'deleteTable') this.parent.focus(); else queueMicrotask(() => { if (!focusTableSelection(this.parent)) this.parent.focus(); });
   }
-  private dismissMenu(): void { const focused=this.menu?.contains(document.activeElement);this.menuEvents?.abort();this.menu?.remove();this.menu=undefined;if(focused&&this.menuFocus?.isConnected)this.menuFocus.focus({preventScroll:true});this.menuFocus=undefined; }
+  private dismissMenu(): void { this.dismissContext?.(); this.dismissContext = undefined; }
   private contextMenu(event: MouseEvent): void {
+    event.preventDefault();
     if (this.parent.state.readOnly || this.composing) return;
     const cell = (event.target as Element).closest<HTMLElement>('td,th'); if (!cell) return;
-    event.preventDefault(); this.dismissMenu();
-    this.menuFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    this.dismissMenu();
     const row = Number(cell.dataset.row), column = Number(cell.dataset.column);
-    const menu = document.createElement('div'); menu.className = 'table-menu'; menu.setAttribute('role', 'menu'); this.menu = menu;
-    const copySource=document.createElement('button');copySource.type='button';copySource.textContent=t('复制表格源码','Copy table Markdown');copySource.setAttribute('role','menuitem');copySource.dataset.action='copySource';
-    copySource.onclick=()=>{const source=this.source;this.dismissMenu();this.parent.dom.dispatchEvent(new CustomEvent('table-copy',{bubbles:true,detail:{markdown:source,raw:true}}));};menu.append(copySource);
-    if(this.selection){const copy=document.createElement('button');copy.type='button';copy.textContent=t('复制选中单元格','Copy selected cells');copy.setAttribute('role','menuitem');copy.onclick=()=>{const selected=this.copySelection();this.dismissMenu();if(selected)this.parent.dom.dispatchEvent(new CustomEvent('table-copy',{bubbles:true,detail:{markdown:selected.markdown,raw:false}}));};menu.append(copy);}
+    const source = this.source, start = this.from;
+    const current = () => this.element.isConnected && source === this.source && start === this.from && !this.parent.state.readOnly;
+    const copy = (markdown: string, raw: boolean) => {
+      if (current()) this.parent.dom.dispatchEvent(new CustomEvent('table-copy', { bubbles: true, detail: { markdown, raw } }));
+    };
+    const actions: MenuAction[] = [{ label: t('复制表格源码','Copy table Markdown'), action: 'copySource', run: () => copy(source, true) }];
+    const selected = this.copySelection();
+    if (selected) actions.push({ label: t('复制选中单元格','Copy selected cells'), run: () => copy(selected.markdown, false) });
     const choices: [string, string, TableAction, boolean?][] = [
       ['在上方插入一行', 'Insert row above', 'rowBefore'], ['在下方插入一行', 'Insert row below', 'rowAfter'],
       ['在上方插入多行…', 'Insert rows above…', 'rowBefore', true], ['在下方插入多行…', 'Insert rows below…', 'rowAfter', true],
@@ -392,16 +406,10 @@ class TableController {
       ['删除当前行', 'Delete row', 'deleteRow'], ['删除当前列', 'Delete column', 'deleteColumn'], ['删除表格', 'Delete table', 'deleteTable']
     ];
     for (const [zh, en, action, multiple] of choices) {
-      const button = document.createElement('button'); button.textContent = t(zh, en); button.setAttribute('role', 'menuitem'); button.dataset.action = action;
-      if (action.startsWith('delete')) button.className = 'destructive';
-      button.onclick = () => multiple ? this.askCount(action, row, column) : this.apply(action, row, column); menu.append(button);
+      actions.push({ label: t(zh, en), action, destructive: action.startsWith('delete'),
+        run: () => { if (current()) { if (multiple) this.askCount(action, row, column); else this.apply(action, row, column); } } });
     }
-    document.body.append(menu);
-    menu.style.left = `${Math.max(8, Math.min(event.clientX, innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8))}px`;
-    this.menuEvents = new AbortController();
-    document.addEventListener('pointerdown', event => { if (!menu.contains(event.target as Node)) this.dismissMenu(); }, { capture: true, signal: this.menuEvents.signal });
-    navigateContextMenu(menu, () => this.dismissMenu(), this.menuEvents.signal);
+    this.dismissContext = contextMenu(event.clientX, event.clientY, actions, '', true, { onDismiss: () => { this.dismissContext = undefined; } });
   }
   private askCount(action: TableAction, row: number, column: number): void {
     this.dismissMenu(); this.dialog?.remove();
@@ -423,19 +431,24 @@ class TableController {
 }
 export class TableWidget extends WidgetType {
   private readonly locale = t('zh', 'en');
-  constructor(readonly source: string, readonly from: number, readonly muted: boolean) { super(); }
-  eq(other: TableWidget) { return this.source === other.source && this.from === other.from && this.muted === other.muted && this.locale === other.locale; }
+  constructor(readonly source: string, readonly from: number, readonly focusClass: string, readonly html?: Parameters<typeof cellInlinePresentation>[0]) { super(); }
+  eq(other: TableWidget) { return this.source === other.source && this.from === other.from && this.focusClass === other.focusClass && this.locale === other.locale; }
   toDOM(view: EditorView) {
-    const element = document.createElement('section'); element.className = 'live-table' + (this.muted ? ' unfocused-block' : '');
+    const element = document.createElement('section'); element.className = 'live-table ' + this.focusClass; element.dataset.focusClass = this.focusClass;
     element.dataset.line = String(view.state.doc.lineAt(this.from).number); element.classList.add('source-line-number');
-    controllers.set(element, new TableController(view, element, this.source, this.from)); return element;
+    controllers.set(element, new TableController(view, element, this.source, this.from, this.html)); return element;
   }
   updateDOM(element: HTMLElement) {
-    element.classList.toggle('unfocused-block', this.muted);
+    if (element.dataset.focusClass) element.classList.remove(element.dataset.focusClass);
+    element.classList.add(this.focusClass); element.dataset.focusClass = this.focusClass;
     const controller = controllers.get(element); controller?.sync(this.source, this.from);
     if (controller) element.dataset.line = String(controller.parent.state.doc.lineAt(this.from).number);
     return true;
   }
   ignoreEvent() { return true; }
   destroy(element: HTMLElement) { controllers.get(element)?.destroy(); controllers.delete(element); }
+}
+export function tableDropPosition(view: EditorView, target: Element, point: { x: number; y: number }): number | undefined {
+  const table = target.closest<HTMLElement>('.live-table');
+  return table && view.contentDOM.contains(table) ? controllers.get(table)?.dropPosition(target, point) : undefined;
 }

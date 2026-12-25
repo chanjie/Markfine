@@ -38,6 +38,13 @@ public final class RecentLocations {
         guard !paths.isEmpty else { return }
         store(entries.filter { !paths.contains($0.url.path) })
     }
+    public func rename(_ previous: URL, to url: URL) {
+        let old = entries
+        guard old.contains(where: { $0.url.path == previous.path }) else { return }
+        store(old.filter { $0.url.path != url.path || $0.url.path == previous.path }.map {
+            $0.url.path == previous.path ? Entry(url: url, folderOnly: $0.folderOnly) : $0
+        })
+    }
     public func note(_ url: URL, fromWorkspace: Bool = false) {
         guard limit > 0, url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else { return }
         let canonical = url.standardizedFileURL.resolvingSymlinksInPath()

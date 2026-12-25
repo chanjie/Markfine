@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, StateEffect, StateField, type Text, type 
 import { forceParsing } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
-import { renderBlock, interactiveImage, imageRenderStamp, type ReferenceContext } from './renderer';
+import { renderBlock, interactiveImage, imageRenderStamp, approvedHTMLBlock, serializeHTMLBlock, type ReferenceContext } from './renderer';
 import { referenceIndex, refreshReferences } from './reference-context';
 import { mappedCaretAtPoint } from './source-hit';
 import { editorPreferences, preferencesEffect, sourceMode, sourceModeEffect } from './editor-preferences';
@@ -167,12 +167,36 @@ class TaskMarker extends WidgetType {
 
 interface ImageMeasurement { height: number; width: number; naturalWidth: number; naturalHeight: number }
 const imageObservers = new WeakMap<HTMLElement, ResizeObserver>();
+class StaticHTMLWidget extends WidgetType {
+  private readonly stamp: string;
+  constructor(readonly text: string, readonly sourceFrom: number, readonly documentID: string, readonly focusClass: string,
+              readonly parts: NonNullable<ReturnType<typeof approvedHTMLBlock>>, readonly hydrate: (element: HTMLElement) => void) {
+    super(); this.stamp = imageRenderStamp(documentID);
+  }
+  eq(other: StaticHTMLWidget): boolean {
+    return this.text === other.text && this.sourceFrom === other.sourceFrom && this.documentID === other.documentID &&
+      this.focusClass === other.focusClass && this.stamp === other.stamp;
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const element = document.createElement('section');
+    element.className = `markdown-block live-html-preview source-line-number ${this.focusClass}`;
+    element.dataset.sourceFrom = String(this.sourceFrom); element.dataset.sourceLength = String(this.text.length);
+    element.dataset.line = String(view.state.doc.lineAt(this.sourceFrom).number);
+    element.innerHTML = serializeHTMLBlock(this.parts, { documentID: this.documentID, interactiveImages: true }, 0, true);
+    this.hydrate(element);
+    return element;
+  }
+  ignoreEvent(event: Event): boolean {
+    return event.type === 'contextmenu' && event.target instanceof Element && !!event.target.closest('img,.image-placeholder');
+  }
+}
 class BlockWidget extends WidgetType {
   private readonly initialEstimate: number;
   private readonly imageStamp: string;
   constructor(readonly source: string, readonly from: number, readonly documentID: string,
               readonly context: ReferenceContext, readonly hydrate: (element: HTMLElement) => void,
-              readonly imageHeights?: Map<string, ImageMeasurement>, readonly imageURL?: string | null) {
+              readonly focusClass: string, readonly imageHeights?: Map<string, ImageMeasurement>, readonly imageURL?: string | null,
+              readonly measured?: () => void) {
     super(); this.initialEstimate = this.imageHeights?.get(this.imageKey)?.height ?? -1;
     this.imageStamp = source.includes('![') ? imageRenderStamp(documentID) : '';
   }
@@ -180,11 +204,18 @@ class BlockWidget extends WidgetType {
   get estimatedHeight(): number { return this.initialEstimate; }
   eq(other: BlockWidget): boolean {
     return this.source === other.source && this.from === other.from && this.documentID === other.documentID &&
-      this.context === other.context && this.imageURL === other.imageURL && this.imageStamp === other.imageStamp && this.initialEstimate === other.initialEstimate;
+      this.context === other.context && this.imageURL === other.imageURL && this.imageStamp === other.imageStamp &&
+      this.initialEstimate === other.initialEstimate && this.focusClass === other.focusClass;
+  }
+  private applyFocus(element: HTMLElement): void {
+    if (element.dataset.focusClass) element.classList.remove(element.dataset.focusClass);
+    element.dataset.focusClass = this.focusClass;
+    element.classList.add(this.focusClass);
   }
   toDOM(view: EditorView): HTMLElement {
     const element = document.createElement('section');
     element.className = 'markdown-block';
+    this.applyFocus(element);
     if (this.imageHeights) element.classList.add('image-preview-block');
     element.dataset.sourceFrom = String(this.from);
     element.dataset.sourceLength = String(this.source.length);
@@ -196,7 +227,10 @@ class BlockWidget extends WidgetType {
     element.classList.add('source-line-number');
     const node = view.state.field(referenceIndex).tree.topNode.childAfter(this.from);
     const syntax = node && node.from >= this.from && node.to <= this.from + this.source.length ? { node, from: this.from } : undefined;
-    element.innerHTML = renderBlock(this.source, this.documentID, this.context, syntax, false, true);
+    const html = renderBlock(this.source, this.documentID, this.context, syntax, false, true);
+    // CodeMirror preserves whitespace, so the renderer's trailing newline
+    // after the image paragraph would otherwise occupy another visual line.
+    element.innerHTML = this.imageHeights ? html.trimEnd() : html;
     this.hydrate(element);
     if (this.imageHeights) {
       const remembered = this.imageHeights.get(this.imageKey), image = element.querySelector('img');
@@ -217,22 +251,28 @@ class BlockWidget extends WidgetType {
         if (!this.imageHeights!.has(this.imageKey) && this.imageHeights!.size >= 256) {
           this.imageHeights!.delete(this.imageHeights!.keys().next().value!);
         }
-        this.imageHeights!.set(this.imageKey, { height, width, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight });
+        const previous = this.imageHeights!.get(this.imageKey);
+        if (!previous || Math.abs(previous.height - height) > .5 || Math.abs(previous.width - width) > .5) {
+          this.imageHeights!.set(this.imageKey, { height, width, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight });
+          this.measured?.();
+        }
       });
       observer.observe(element); imageObservers.set(element, observer);
     }
     return element;
   }
   updateDOM(element: HTMLElement, view: EditorView): boolean {
-    if (this.imageHeights && element.dataset.previewSource === this.source &&
+    if (element.dataset.previewSource === this.source &&
         element.dataset.previewContext === String(this.context.key) &&
         element.dataset.previewURL === (this.imageURL ?? '') && element.dataset.imageStamp === this.imageStamp &&
-        element.dataset.sourceFrom === String(this.from)) return true;
+        element.dataset.sourceFrom === String(this.from)) { this.applyFocus(element); return true; }
     // Editing a diagram must not discard the last valid SVG while a new render is pending.
     const current = element.querySelector<HTMLElement>('[data-diagram]'); if (!current) return false;
     const next = document.createElement('div'); next.innerHTML = renderBlock(this.source, this.documentID, this.context, undefined, false, true);
     const diagram = next.querySelector<HTMLElement>('[data-diagram]'); if (!diagram) return false;
     element.dataset.sourceFrom = String(this.from); element.dataset.sourceLength = String(this.source.length); element.dataset.line = String(view.state.doc.lineAt(this.from).number);
+    element.dataset.previewSource = this.source; element.dataset.previewContext = String(this.context.key);
+    this.applyFocus(element);
     current.dataset.diagram = diagram.dataset.diagram;
     this.hydrate(element); return true;
   }
@@ -262,18 +302,38 @@ export function previewBlockRanges(state: EditorState): { from: number; to: numb
 }
 
 interface PreviewDecorations { normal: DecorationSet; joins: DecorationSet }
+interface SourceRange { from: number; to: number }
+
+export function externalConflictRanges(state: EditorState): SourceRange[] {
+  const ranges: SourceRange[] = [];
+  let start: number | undefined;
+  for (let line = 1; line <= state.doc.lines; line++) {
+    const current = state.doc.line(line);
+    if (start === undefined && /^<<<<<<<(?:\s|$)/.test(current.text)) start = current.from;
+    else if (start !== undefined && /^>>>>>>>(?:\s|$)/.test(current.text)) {
+      ranges.push({ from: start, to: current.to }); start = undefined;
+    }
+  }
+  if (start !== undefined) ranges.push({ from: start, to: state.doc.length });
+  return ranges;
+}
 
 function decorations(state: EditorState, documentID: string, hydrate: (element: HTMLElement) => void,
-                     imageHeights: Map<string, ImageMeasurement>,
-                     imageURL: (source: string, context: ReferenceContext) => string | null): PreviewDecorations {
+                      imageHeights: Map<string, ImageMeasurement>,
+                      imageURL: (source: string, context: ReferenceContext) => string | null,
+                      measured: () => void): PreviewDecorations {
   const index = state.field(referenceIndex), range = state.field(viewport);
   const raw = state.field(sourceMode), numbers = state.field(editorPreferences).lineNumbers;
+  const conflicts = externalConflictRanges(state);
+  const inConflict = (from: number, to: number): boolean => conflicts.some(item => from < item.to && to > item.from);
   const joins: ReturnType<Decoration['range']>[] = [];
-  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins);
+  const html = { documentID, hydrate };
+  const result: ReturnType<Decoration['range']>[] = raw ? [] : inlineDecorations(state, index.tree, range.from, range.to, index.context, true, false, joins, html, inConflict);
   const position = state.selection.main.head;
   let active = index.tree.resolveInner(position, -1);
   while (active.parent && !/^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12]|Table|FencedCode|CodeBlock|HTMLBlock|CommentBlock)$/.test(active.name)) active = active.parent;
-  const focus = state.field(editorPreferences).focusMode;
+  const preferences = state.field(editorPreferences), focus = preferences.focusMode;
+  const frosted = focus && preferences.focusEffect === 'frosted';
   const pending = state.field(pendingListLine, false);
   let activeFrom = active.from, activeTo = active.to;
   if (active.name === 'Paragraph' || pending != null && active.from < pending && active.to >= pending) {
@@ -286,6 +346,15 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     (active.name === 'Document' ? position < from || position > to : to < activeFrom || from > activeTo) &&
     // Native selection is painted inside each line, so line opacity also dims its highlight.
     !state.selection.ranges.some(range => !range.empty && range.from <= to && range.to > from);
+  const focusClass = (from: number, to: number): string => {
+    if (!muted(from, to)) return frosted ? 'frosted-current' : 'focused-block';
+    if (!frosted) return 'unfocused-block';
+    const start = active.name === 'Document' ? position : activeFrom;
+    const end = active.name === 'Document' ? position : activeTo;
+    const distance = from > end ? state.doc.lineAt(from).number - state.doc.lineAt(end).number :
+      state.doc.lineAt(start).number - state.doc.lineAt(to).number;
+    return distance <= 2 ? 'frosted-near' : distance <= 5 ? 'frosted-mid' : 'frosted-far';
+  };
   const lines = new Map<number, Set<string>>();
   const lineAttributes = new Map<number, Record<string, string>>();
   const lineClass = (from: number, to: number, className: string) => {
@@ -295,13 +364,15 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     }
   };
   for (let n = state.doc.lineAt(Math.min(range.from, state.doc.length)).number; n <= state.doc.lineAt(Math.min(range.to, state.doc.length)).number; n++) {
-    const line = state.doc.line(n); lineClass(line.from, line.to, (muted(line.from, line.to) ? 'unfocused-block' : 'focused-block') + (raw ? ' source-line' : ''));
+    const line = state.doc.line(n); lineClass(line.from, line.to, focusClass(line.from, line.to));
+    if (raw) lineClass(line.from, line.to, 'source-line');
   }
   const mark = (from: number, to: number, className: string) => { if (to > from) result.push(Decoration.mark({ class: className }).range(from, to)); };
   let activeTableRendered = false;
   index.tree.iterate({ from: range.from, to: range.to, enter(ref) {
     const node = ref.node, name = node.name;
     if (/^SetextHeading/.test(name) && pending != null && pending >= node.from && pending <= node.to) return false;
+    if (name !== 'Document' && inConflict(node.from, node.to)) return false;
     if (name === 'CommentBlock') { lineClass(node.from, node.to, 'markdown-comment'); return false; }
     if (name === 'Comment') { mark(node.from, node.to, 'markdown-comment'); return false; }
     if (raw && name !== 'FencedCode' && name !== 'CodeBlock') return;
@@ -314,13 +385,23 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
       const construction = state.field(tableConstruction, false);
       if (construction && node.from <= construction.to && node.to >= construction.from) {
         const presentation = sourceTablePresentation(state, node, range);
-        result.push(...presentation.marks, ...inlineDecorations(state, index.tree, node.from, node.to, index.context, true, true));
+        result.push(...presentation.marks, ...inlineDecorations(state, index.tree, node.from, node.to, index.context, true, true, undefined, html));
         for (const line of presentation.lines) {
           lineClass(line.from, line.to, line.className); lineAttributes.set(line.from, line.attributes);
         }
         return false;
       }
-      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(node.from, node.to), node.from, muted(node.from, node.to)), block: true }).range(node.from, node.to)); return false;
+      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(node.from, node.to), node.from, focusClass(node.from, node.to), html), block: true }).range(node.from, node.to)); return false;
+    }
+    if (name === 'HTMLBlock' && !raw) {
+      const source = state.sliceDoc(node.from, node.to);
+      // Multi-line nested quote/list prefixes cannot be stripped without a
+      // proven source map. The source remains editable in that case.
+      const parts = node.parent?.name === 'Document' && !state.selection.ranges.some(selection =>
+        selection.from <= node.to && selection.to >= node.from) ? approvedHTMLBlock(source) : undefined;
+      if (parts) result.push(Decoration.replace({ block: true,
+        widget: new StaticHTMLWidget(source, node.from, documentID, focusClass(node.from, node.to), parts, hydrate) }).range(node.from, node.to));
+      return false;
     }
     if (name === 'Image') return false;
     const heading = /^(?:ATXHeading|SetextHeading)([1-6])$/.exec(name);
@@ -333,9 +414,16 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
       const language = node.getChild('CodeInfo'), body = node.getChild('CodeText');
       const info = language ? state.sliceDoc(language.from, language.to).trim().split(/\s+/)[0] : '';
       if (!raw && info === 'mermaid') {
-        const widget = new BlockWidget(source, node.from, documentID, index.context, hydrate);
+        const widget = new BlockWidget(source, node.from, documentID, index.context, hydrate, focusClass(node.from, node.to));
         if (position >= node.from && position <= node.to) result.push(Decoration.widget({ widget, block: true, side: 1 }).range(node.to));
         else { result.push(Decoration.replace({ widget, block: true }).range(node.from, node.to)); return false; }
+      }
+      if (frosted) {
+        const whole = focusClass(node.from, node.to);
+        for (let number = state.doc.lineAt(node.from).number; number <= state.doc.lineAt(node.to).number; number++) {
+          const classes = lines.get(state.doc.line(number).from);
+          if (classes) { for (const name of classes) if (name.startsWith('frosted-')) classes.delete(name); classes.add(whole); }
+        }
       }
       if (body && info !== 'mermaid') for (const span of highlightCode(state.sliceDoc(body.from, body.to), info).ranges) mark(body.from + span.from, body.from + span.to, span.className);
       if (!raw) lineClass(node.from, node.to, 'live-code'); return false;
@@ -358,23 +446,35 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
     }
     if (name === 'TaskMarker') result.push(Decoration.replace({ widget: new TaskMarker(node.from, node.to, /x/i.test(state.sliceDoc(node.from, node.to))) }).range(node.from, node.to));
   } });
+  for (const conflict of conflicts) {
+    lineClass(conflict.from, conflict.to, 'conflict-source-line');
+    const first = state.doc.lineAt(conflict.from), last = state.doc.lineAt(Math.max(conflict.from, conflict.to - 1));
+    lineClass(first.from, first.to, 'conflict-source-start');
+    lineClass(last.from, last.to, 'conflict-source-end');
+  }
   if (!raw) for (const image of imageRanges(index.tree, state.doc)) {
+    if (inConflict(image.from, image.to)) continue;
     // Keep image decorations in the height map after they leave the source
     // viewport. CodeMirror still creates image DOM only for visible ranges.
     const source = state.sliceDoc(image.from, image.to);
+    const revealed = state.field(revealedImage);
+    const showingSource = revealed?.from === image.from && revealed.to === image.to;
+    const widget = new BlockWidget(source, image.from, documentID, index.context, hydrate,
+      focusClass(image.from, image.to), imageHeights, imageURL(source, index.context), measured);
+    const first = state.doc.lineAt(image.from), last = state.doc.lineAt(image.to);
+    if (!showingSource && first.from === image.from && last.to === image.to) {
+      // Cover both boundaries of the source line so CodeMirror does not
+      // retain an empty text block. The actual line breaks remain outside it.
+      result.push(Decoration.replace({ widget, block: true }).range(image.from, image.to));
+      continue;
+    }
     // The preview is a block, potentially taller than the viewport. An inline
     // widget is virtualized with its source line, so approaching it from below
     // can replace the visible bottom of a tall image with its top. Give
     // CodeMirror a real block in its height map instead.
-    result.push(Decoration.widget({ widget: new BlockWidget(source, image.from, documentID, index.context, hydrate,
-      imageHeights, imageURL(source, index.context)), block: true, side: -1 }).range(image.to));
-    const revealed = state.field(revealedImage);
-    if (revealed?.from === image.from && revealed.to === image.to) mark(image.from, image.to, 'image-reference');
-    else {
-      result.push(Decoration.replace({ inclusive: false }).range(image.from, image.to));
-      const first = state.doc.lineAt(image.from), last = state.doc.lineAt(image.to);
-      if (first.from === image.from && last.to === image.to) lineClass(first.from, last.to, 'image-source-collapsed');
-    }
+    result.push(Decoration.widget({ widget, block: true, side: -1 }).range(image.to));
+    if (showingSource) mark(image.from, image.to, 'image-reference');
+    else result.push(Decoration.replace({ inclusive: false }).range(image.from, image.to));
   }
   // Virtual height changes can move the viewport away from a focused child
   // editor. Retain only its active table decoration so the existing cell DOM
@@ -382,8 +482,8 @@ function decorations(state: EditorState, documentID: string, hydrate: (element: 
   // source table that is still being constructed through its native text node.
   if (!raw && active.name === 'Table' && !activeTableRendered) {
     const construction = state.field(tableConstruction, false);
-    if (!construction || active.from > construction.to || active.to < construction.from) {
-      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(active.from, active.to), active.from, false), block: true }).range(active.from, active.to));
+    if ((!construction || active.from > construction.to || active.to < construction.from) && !inConflict(active.from, active.to)) {
+      result.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(active.from, active.to), active.from, focusClass(active.from, active.to), html), block: true }).range(active.from, active.to));
     }
   }
   for (const [from, classes] of lines) {
@@ -421,7 +521,7 @@ function retainUnparsedActiveTable(previous: DecorationSet, next: DecorationSet,
     }
     // Read the current authoritative source; retain presentation only. Completed
     // parsing, source mode, structural edits, or leaving the table use normal rendering.
-    retained.push(Decoration.replace({ widget: new TableWidget(source, mappedFrom, false), block: true }).range(mappedFrom, mappedTo));
+    retained.push(Decoration.replace({ widget: new TableWidget(source, mappedFrom, 'focused-block', widget.html), block: true }).range(mappedFrom, mappedTo));
   });
   return retained.length ? next.update({ add: retained, sort: true }) : next;
 }
@@ -442,8 +542,10 @@ function renderedPosition(view: EditorView, target: EventTarget | null, point: {
 }
 
 const renderedSelection = EditorView.mouseSelectionStyle.of((view, event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  const html = target?.closest('.live-html-preview,.live-html-inline-widget');
   if (event.button !== 0 || event.ctrlKey || view.composing || view.state.field(composition) ||
-      isPreviewImage(event.target) || (event.target instanceof Element && event.target.closest('a'))) return null;
+      !html && isPreviewImage(target) || target?.closest('a') && (!html || event.metaKey)) return null;
   let start = renderedPosition(view, event.target, { x: event.clientX, y: event.clientY });
   if (start === null) return null;
   let original = view.state.selection;
@@ -473,6 +575,14 @@ export function blockPreview(documentID: string, hydrate: (element: HTMLElement)
   const failedImages = new Set<string>();
   const loadedImages = new Map<string, { width: number; height: number }>();
   let measureView: EditorView | undefined;
+  let measurementTimer = 0;
+  const measured = () => {
+    if (measurementTimer) return;
+    measurementTimer = window.setTimeout(() => {
+      measurementTimer = 0;
+      if (measureView) measureView.dispatch({ effects: viewportEffect.of(measureView.state.field(viewport)) });
+    }, 0);
+  };
   const urls = new Map<string, string | null>();
   const previewURL = (source: string, context: ReferenceContext): string | null => {
     const key = `${context.key}\0${imageRenderStamp(documentID)}\0${source}`;
@@ -543,7 +653,9 @@ export function blockPreview(documentID: string, hydrate: (element: HTMLElement)
           const occurrence = imageOccurrences(item.source)[0];
           const width = fittedImageWidth(known.width, available, zoom, occurrence?.width);
           if (!imageHeights.has(item.key) && imageHeights.size >= 256) imageHeights.delete(imageHeights.keys().next().value!);
-          imageHeights.set(item.key, { width, height: width * known.height / known.width + 41,
+          const root = getComputedStyle(document.documentElement);
+          const padding = parseFloat(root.getPropertyValue('--image-preview-pad-start')) + parseFloat(root.getPropertyValue('--image-preview-pad-end'));
+          imageHeights.set(item.key, { width, height: width * known.height / known.width + (Number.isFinite(padding) ? padding : 0),
             naturalWidth: known.width, naturalHeight: known.height });
           changed = true;
           continue;
@@ -570,20 +682,21 @@ export function blockPreview(documentID: string, hydrate: (element: HTMLElement)
     }
     destroy() {
       clearTimeout(this.timer);
+      clearTimeout(measurementTimer); measurementTimer = 0;
       if (measureView === this.view) measureView = undefined;
       for (const image of pendingImages.values()) { image.onload = null; image.onerror = null; image.src = ''; }
       pendingImages.clear();
     }
   });
   const field = StateField.define<PreviewDecorations>({
-    create: state => decorations(state, documentID, hydrate, imageHeights, previewURL),
+    create: state => decorations(state, documentID, hydrate, imageHeights, previewURL, measured),
     update: (value, transaction) => {
       if (transaction.state.field(composition)) {
         return transaction.docChanged ? { normal: value.normal.map(transaction.changes), joins: value.joins.map(transaction.changes) } : value;
       }
       if (transaction.docChanged || transaction.selection || transaction.effects.some(effect => effect.is(viewportEffect) || effect.is(composingEffect) || effect.is(preferencesEffect) || effect.is(sourceModeEffect) || effect.is(revealImageSource)) ||
           transaction.startState.field(referenceIndex) !== transaction.state.field(referenceIndex)) {
-        const next = decorations(transaction.state, documentID, hydrate, imageHeights, previewURL);
+        const next = decorations(transaction.state, documentID, hydrate, imageHeights, previewURL, measured);
         return { normal: retainUnparsedActiveTable(value.normal, next.normal, transaction), joins: next.joins };
       }
       return value;

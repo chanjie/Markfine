@@ -23,13 +23,13 @@ Designed with startup speed, typing responsiveness and smooth scrolling in mind.
 
 ### Paragraph focus and smooth positioning
 
-The paragraph you are editing stays clear while the rest fades into the background. As you write, the active paragraph moves smoothly toward the middle of the viewport; when you scroll manually, your chosen position is preserved.
+The paragraph you are editing stays clear. Choose classic dimming or progressive blur and adjust the blur strength. As you write, the active paragraph moves smoothly toward the middle of the viewport; when you scroll manually, your chosen position is preserved.
 
 ### Write directly in the layout
 
 Headings retain their size as you edit, and tables remain editable within their cells. Links normally show only their labels; moving the cursor into a link reveals its full syntax, which folds away again when you leave.
 
-In editing mode, use the tab bar to choose Live editing or Source with syntax highlighting and a shared Focus editing switch. Both views retain the same text, selection and undo history.
+Use Editing Options in the status bar to choose Live editing or highlighted Source and adjust Focus editing. Both views retain the same text, selection and undo history. Supported static HTML in Markdown is rendered in place; move into a fragment to edit its source.
 
 ### Reading, whenever you need it
 
@@ -61,6 +61,10 @@ Exports default to the reading line spacing and Chinese / English fonts from Pre
 
 Home shows recent files and folders in the center without closing open documents. Collapse the file tree and document outline separately and reopen them from the relevant window edge. The left and right toolbars can be pinned independently.
 
+### Files and version control
+
+Create Markdown documents and manage files in the file tree. When a file changes on disk, Markfine can refresh a clean document; unsaved edits are preserved for you to review. Use the Git menu in the status bar to switch references, or open the Version Control panel to inspect diffs, stage, commit, sync with remotes or resolve text conflicts. Install Git separately.
+
 ### Separate appearance settings for writing and reading
 
 In light appearance, choose separate backgrounds for editing and reading: Pure white (default), textured Paper and Kraft paper, or Soft green. Dark appearance is also available.
@@ -87,7 +91,7 @@ Ordinary remote images are off by default. Markfine does not load scripts or fon
 
 Images are stored locally by default. Only after you explicitly configure S3-compatible storage does Markfine access that service to upload and retrieve images.
 
-S3 credentials are stored in the system Keychain and are not exposed to the web-based editing layer. The app works offline by default and contacts a service only for a network feature you use or enable.
+S3 credentials are stored in the system Keychain and are not exposed to the web-based editing layer. Document features work locally. The app checks for updates once a day by default, which you can turn off in Preferences. Git connects to remotes only when you request it.
 
 ## Platform and current status
 

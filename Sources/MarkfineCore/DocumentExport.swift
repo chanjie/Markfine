@@ -83,14 +83,43 @@ public struct ExportLayoutDraft: Sendable {
     }
 }
 public struct ExportImage: Sendable {
+    public enum Format: String, Sendable { case png, gif }
     public let data: Data
     public let width: Double
     public let height: Double
-    public init(data: Data, width: Double, height: Double) { self.data = data; self.width = width; self.height = height }
+    public let format: Format
+    public init(data: Data, width: Double, height: Double, format: Format = .png) {
+        self.data = data; self.width = width; self.height = height; self.format = format
+    }
+    public init(data: Data, width: Double, height: Double, mime: String) {
+        self.init(data: data, width: width, height: height, format: mime.lowercased() == "image/gif" ? .gif : .png)
+    }
 }
 public enum DocumentExportFailure: Error { case invalidOptions, invalidImage, tooLarge, pagination(String) }
 
 public enum ExportRaster {
+    /// Preserve validated GIF bytes for an editable OOXML picture. The output
+    /// layout still uses a static thumbnail, so it is independent of frame timing.
+    public static func gif(_ data: Data) throws -> ExportImage {
+        guard data.count <= 64 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetType(source) as String? == "com.compuserve.gif",
+              CGImageSourceGetStatus(source) == .statusComplete else { throw DocumentExportFailure.invalidImage }
+        let count = CGImageSourceGetCount(source)
+        guard (1...512).contains(count) else { throw DocumentExportFailure.invalidImage }
+        var total = 0.0, firstWidth = 0.0, firstHeight = 0.0
+        for index in 0..<count {
+            guard CGImageSourceGetStatusAtIndex(source, index) == .statusComplete,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+                  let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+                  width > 0, height > 0, width * height <= 100_000_000 else { throw DocumentExportFailure.invalidImage }
+            total += width * height
+            guard total <= 100_000_000 else { throw DocumentExportFailure.invalidImage }
+            if index == 0 { firstWidth = width; firstHeight = height }
+        }
+        return ExportImage(data: data, width: firstWidth, height: firstHeight, format: .gif)
+    }
     /// Inspect dimensions before decoding, then bound the raster used by a paged output document.
     public static func png(_ data: Data) throws -> ExportImage {
         guard data.count <= 64 * 1024 * 1024,
@@ -147,7 +176,7 @@ public enum WordDocument {
             add("word/numbering.xml", "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\(abstractNumbering.joined())\(numbering.joined())</w:numbering>")
             add("word/_rels/document.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\(relationships.joined())</Relationships>")
             add("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>")
-            add("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/></Types>")
+            add("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"gif\" ContentType=\"image/gif\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/></Types>")
             return try StoredZIP.pack(files)
         }
         func paragraph(_ content: String, properties: String = "", normal: Bool = false) -> String {
@@ -184,6 +213,7 @@ public enum WordDocument {
                 }.joined()
             case "table":
                 let rows = descendants(node, tag: "tr"), count = max(1, rows.map { ($0.children ?? []).filter { ["td", "th"].contains($0.tag) }.count }.max() ?? 1)
+                let captions = children.filter { $0.tag == "caption" }.map { paragraph(inlines($0.children ?? [])) }.joined()
                 let widths = (0..<count).map { $0 == count - 1 ? 9026 - (9026 / count) * (count - 1) : 9026 / count }
                 let grid = widths.map { "<w:gridCol w:w=\"\($0)\"/>" }.joined()
                 let body = rows.map { row in
@@ -194,11 +224,25 @@ public enum WordDocument {
                     }.joined() + "</w:tr>"
                 }.joined()
                 let borders = ["top","left","bottom","right","insideH","insideV"].map { "<w:\($0) w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/>" }.joined()
-                return "<w:tbl><w:tblPr><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblBorders>\(borders)</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>\(grid)</w:tblGrid>\(body)</w:tbl>\(paragraph(""))"
+                return captions + "<w:tbl><w:tblPr><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblBorders>\(borders)</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>\(grid)</w:tblGrid>\(body)</w:tbl>\(paragraph(""))"
             case "hr": return paragraph("", properties: "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/></w:pBdr>")
             case "img": return paragraph(image(node))
             case "#text": return (node.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : paragraph(run(node.text ?? ""))
-            default: return children.map { block($0, depth: depth) }.joined()
+            default:
+                let inlineTags: Set<String> = ["#text", "span", "strong", "b", "em", "i", "u", "s", "del", "ins", "mark", "small", "sub", "sup", "kbd", "samp", "var", "q", "abbr", "ruby", "rt", "rp", "br", "a", "img", "code"]
+                var inline: [ExportNode] = [], output = ""
+                func flush() {
+                    if inline.contains(where: { $0.tag != "#text" || !(($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }) {
+                        output += paragraph(inlines(inline))
+                    }
+                    inline.removeAll(keepingCapacity: true)
+                }
+                for child in children {
+                    if inlineTags.contains(child.tag) { inline.append(child) }
+                    else { flush(); output += block(child, depth: depth) }
+                }
+                flush()
+                return output
             }
         }
         func flatten(_ node: ExportNode) -> String { node.text ?? (node.children ?? []).map(flatten).joined() }
@@ -215,6 +259,8 @@ public enum WordDocument {
             case "strong", "b": return inlines(node.children ?? [], properties: properties + "<w:b/>")
             case "em", "i": return inlines(node.children ?? [], properties: properties + "<w:i/>")
             case "s", "del": return inlines(node.children ?? [], properties: properties + "<w:strike/>")
+            case "u", "ins": return inlines(node.children ?? [], properties: properties + "<w:u w:val=\"single\"/>")
+            case "sub", "sup": return inlines(node.children ?? [], properties: properties + "<w:vertAlign w:val=\"\(node.tag == "sub" ? "subscript" : "superscript")\"/>")
             case "code": return inlines(node.children ?? [], properties: properties + "<w:rFonts w:ascii=\"Menlo\" w:hAnsi=\"Menlo\" w:eastAsia=\"\(xml(options.chinese))\"/>")
             case "a":
                 if let href = node.href, let url = URL(string: href), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return "<w:hyperlink r:id=\"\(relation("hyperlink", href, external: true))\">\(inlines(node.children ?? [], properties: properties + "<w:color w:val=\"315C80\"/><w:u w:val=\"single\"/>"))</w:hyperlink>" }
@@ -226,11 +272,14 @@ public enum WordDocument {
             guard let src = node.src, let image = images[src], image.width > 0, image.height > 0, image.width.isFinite, image.height.isFinite else { return run(node.text ?? "[Image unavailable]") }
             let identity: (String, Int)
             if let existing = imageIDs[src] { identity = existing }
-            else { let number = imageIDs.count + 1; files.append(("word/media/image\(number).png", image.data)); identity = (relation("image", "media/image\(number).png"), number); imageIDs[src] = identity }
+            else {
+                let number = imageIDs.count + 1, filename = "image\(number).\(image.format.rawValue)"
+                files.append(("word/media/\(filename)", image.data)); identity = (relation("image", "media/\(filename)"), number); imageIDs[src] = identity
+            }
             let requested = node.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? image.width
             let ratio = requested / image.width, scale = min(ratio, 601.7 / image.width, 900 / image.height), width = Int(image.width * scale * 9525), height = Int(image.height * scale * 9525)
             drawingID += 1
-            return "<w:r><w:drawing><wp:inline><wp:extent cx=\"\(width)\" cy=\"\(height)\"/><wp:docPr id=\"\(drawingID)\" name=\"Image \(drawingID)\" descr=\"\(xml(node.text ?? "Image"))\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"image\(identity.1).png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"\(identity.0)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"\(width)\" cy=\"\(height)\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+            return "<w:r><w:drawing><wp:inline><wp:extent cx=\"\(width)\" cy=\"\(height)\"/><wp:docPr id=\"\(drawingID)\" name=\"Image \(drawingID)\" descr=\"\(xml(node.text ?? "Image"))\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"image\(identity.1).\(image.format.rawValue)\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"\(identity.0)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"\(width)\" cy=\"\(height)\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
         }
     }
 }

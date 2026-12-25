@@ -4,7 +4,7 @@ export interface RenderedSnapshot { html:string;resources:string[];imageBindings
 
 /** Render an immutable source snapshot without switching the editor's mode, selection or history. */
 export async function exportHTML(source: string, documentID: string, mermaid: () => Promise<void>, context: ReferenceContext=emptyReferences, forOutput = false): Promise<RenderedSnapshot> {
-  const content = document.createElement('article'); content.innerHTML = renderDocument(source, documentID,context);
+  const content = document.createElement('article'); content.innerHTML = renderDocument(source, documentID, context, forOutput);
   for (const diagram of content.querySelectorAll<HTMLElement>('[data-diagram]')) {
     await mermaid();
     const svg = await globalThis.__markfineRenderDiagram!(diagram.dataset.diagram!, documentID);
@@ -15,7 +15,11 @@ export async function exportHTML(source: string, documentID: string, mermaid: ()
   for (const image of content.querySelectorAll('img')) { image.removeAttribute('loading'); image.removeAttribute('decoding'); }
   for (const node of content.querySelectorAll('*')) for (const attribute of [...node.attributes]) if (attribute.name.startsWith('data-')) node.removeAttributeNode(attribute);
   const resources = new Set<string>();
-  for (const image of content.querySelectorAll('img,svg image')) { const src = image.getAttribute('src') ?? image.getAttribute('href') ?? image.getAttributeNS('http://www.w3.org/1999/xlink', 'href'); if (src?.startsWith('markfine://app/image/')||src?.startsWith('markfine://app/remote-image/')) resources.add(src); }
+  for (const image of content.querySelectorAll('img,svg image')) {
+    const src = image.getAttribute('src') ?? image.getAttribute('href') ?? image.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    if (src?.startsWith('markfine://app/image/') || src?.startsWith('markfine://app/remote-image/') ||
+        forOutput && src?.startsWith('markfine://app/image-preview/')) resources.add(src);
+  }
   return { html: content.innerHTML, resources: [...resources], imageBindings };
 }
 

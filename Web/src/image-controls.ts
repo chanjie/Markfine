@@ -38,7 +38,7 @@ export class ImageControls {
   bind(image:HTMLImageElement,id:string){
     const size=()=>{this.fit(image);this.host.measure();};image.onload=size;if(image.complete)size();
     this.bindCopyMenu(image,id);
-    if(!this.host.canEdit(id))return;
+    if(!this.host.canEdit(id) || image.closest('.live-html-inline-widget,.safe-html-block') && !this.occurrence(image,id))return;
     let frame=image.parentElement;if(!frame?.classList.contains('image-frame')){frame=document.createElement('span');frame.className='image-frame';image.replaceWith(frame);frame.append(image);}
     const button=document.createElement('button');button.type='button';button.className='image-size-button';button.setAttribute('aria-haspopup','menu');button.textContent=t('显示比例','Image size');frame.append(button);
     button.onmousedown=e=>{e.preventDefault();e.stopPropagation();};button.onclick=e=>{e.preventDefault();e.stopPropagation();const r=button.getBoundingClientRect();this.menu(image,id,r.left,r.bottom);};

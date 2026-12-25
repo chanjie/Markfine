@@ -33,10 +33,14 @@ export const lineEndings = StateField.define<Endings>({
     return { breaks, preferred: value.preferred, key: endingKey(breaks) };
   }
 });
-export function preserveLineEndings(source: string) {
+export function sourceLineEndings(source: string): Endings {
   const breaks: Endings['breaks'] = []; let removed = 0;
   for (const match of source.matchAll(/\r\n|\r|\n/g)) { breaks.push({ at: match.index! - removed, separator: match[0] }); removed += match[0].length - 1; }
-  return [lineEndings.init(() => ({ breaks, preferred: breaks[0]?.separator ?? '\n', key: endingKey(breaks) })),
+  return { breaks, preferred: breaks[0]?.separator ?? '\n', key: endingKey(breaks) };
+}
+export function replaceLineEndings(source: string) { return restoreEndings.of(sourceLineEndings(source)); }
+export function preserveLineEndings(source: string) {
+  return [lineEndings.init(() => sourceLineEndings(source)),
     invertedEffects.of(transaction => transaction.docChanged ? [restoreEndings.of(transaction.startState.field(lineEndings))] : [])];
 }
 export function serializeText(text: Text, endings: Endings): string {
@@ -44,8 +48,8 @@ export function serializeText(text: Text, endings: Endings): string {
   for (const entry of endings.breaks) { result += text.sliceString(from, entry.at) + entry.separator; from = entry.at + 1; }
   return result + text.sliceString(from);
 }
-export function textParagraphRange(state: EditorState): { from: number; to: number } {
-  let first = state.doc.lineAt(state.selection.main.head).number, last = first;
+export function textParagraphRange(state: EditorState, position = state.selection.main.head): { from: number; to: number } {
+  let first = state.doc.lineAt(position).number, last = first;
   if (state.doc.line(first).text.trim()) {
     while (first > 1 && state.doc.line(first - 1).text.trim()) first--;
     while (last < state.doc.lines && state.doc.line(last + 1).text.trim()) last++;

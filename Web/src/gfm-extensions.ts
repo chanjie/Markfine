@@ -1,6 +1,9 @@
 import type { MarkdownIt } from 'markdown-it';
 import { editorMarkdownLanguage } from './editor-language';
-import { t } from './localization';
+
+export function gfmAutolinkDestination(label: string): string {
+  return label.startsWith('www.') ? `http://${label}` : /^(?:https?:\/\/|mailto:|xmpp:)/.test(label) ? label : `mailto:${label}`;
+}
 
 /** Candidate adapter: share the declared GFM lexer instead of accepting the libraries' differing defaults. */
 export function installSelectedGFM(md: MarkdownIt): void {
@@ -40,10 +43,14 @@ export function installSelectedGFM(md: MarkdownIt): void {
     for (const block of state.tokens) {
       if (block.type !== 'inline' || !block.children) continue;
       const result: typeof block.children = [];
-      let links = 0;
+      let links = 0, htmlLinks = 0;
       for (const token of block.children) {
         if (token.type === 'link_open') links++;
-        if (token.type !== 'text' || links || !/[.:@]/.test(token.content)) result.push(token);
+        if (token.type === 'html_inline') {
+          if (/^<a(?:[\t\r\n\f />])/i.test(token.content)) htmlLinks++;
+          if (/^<\/a[\t\r\n\f ]*>$/i.test(token.content)) htmlLinks = Math.max(0, htmlLinks - 1);
+        }
+        if (token.type !== 'text' || links || htmlLinks || !/[.:@]/.test(token.content)) result.push(token);
         else {
           const ranges: { from: number; to: number }[] = [];
           // A text fragment is not a standalone block: e.g. a fragment after a strike may start
@@ -60,7 +67,7 @@ export function installSelectedGFM(md: MarkdownIt): void {
           };
           for (const range of ranges) {
             const label = token.content.slice(range.from, range.to);
-            const destination = label.startsWith('www.') ? `http://${label}` : /^(?:https?:\/\/|mailto:|xmpp:)/.test(label) ? label : `mailto:${label}`;
+            const destination = gfmAutolinkDestination(label);
             const href = md.normalizeLink(destination);
             if (!md.validateLink(href)) continue;
             text(token.content.slice(cursor, range.from));
@@ -85,9 +92,8 @@ export function installSelectedGFM(md: MarkdownIt): void {
       if (!match) return;
       const body: NonNullable<typeof token.children> = [];
       md.inline.parse(token.content.slice(match[0].length), md, state.env, body);
-      const checked = match[1] !== ' ';
-      const marker = new state.Token('html_inline', '', 0);
-      marker.content = `<input ${checked ? 'checked="" ' : ''}disabled="" type="checkbox" class="task-marker" aria-label="${checked ? t('已完成', 'Completed') : t('未完成', 'Incomplete')}"> `;
+      const marker = new state.Token('markfine_task', '', 0);
+      marker.meta = { checked: match[1] !== ' ' };
       token.children = [marker, ...body];
     });
   });

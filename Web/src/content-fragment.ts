@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state';
 import { editorMarkdownLanguage } from './editor-language';
 import type { OutlineHeading } from './outline';
-import { markdown, linkTarget, type ReferenceContext } from './renderer';
+import { markdown, linkTarget, htmlImageSources, type ReferenceContext } from './renderer';
 import { referenceIndex } from './reference-context';
 
 export interface SourceRange { from: number; to: number }
@@ -13,9 +13,10 @@ export function chapterRange(state: EditorState, headings: readonly OutlineHeadi
   const next = flat.slice(index + 1).find(item => item.level <= flat[index].level);
   return { from: start, to: next ? state.doc.lineAt(next.from).from : state.doc.length };
 }
-export function paragraphRange(state: EditorState): SourceRange {
-  const position = state.selection.main.head;
-  let node = editorMarkdownLanguage.parser.parse(state.doc.toString()).resolveInner(position, -1);
+export function paragraphRange(state: EditorState, position = state.selection.main.head): SourceRange {
+  const line = state.doc.lineAt(position);
+  if (!line.text.trim()) return { from: line.from, to: line.to };
+  let node = editorMarkdownLanguage.parser.parse(state.doc.toString()).resolveInner(position, position === line.from ? 1 : -1);
   while (node.parent && !/^(Paragraph|ATXHeading[1-6]|SetextHeading[12]|FencedCode|CodeBlock|CommentBlock|HTMLBlock|Table)$/.test(node.name)) node = node.parent;
   if (node.name === 'Document') { const line = state.doc.lineAt(position); return { from: line.from, to: line.to }; }
   return { from: state.doc.lineAt(node.from).from, to: state.doc.lineAt(Math.max(node.from, node.to - 1)).to };
@@ -52,7 +53,8 @@ export function copyMarkdown(state: EditorState, range: SourceRange): string {
   if(definitions.length)result+='\n\n'+definitions.join('\n');return result;
 }
 export function imageSources(source:string):string[]{
-  const result:string[]=[];for(const token of markdown.parse(source,{}))for(const child of token.children??[])if(child.type==='image'){const src=child.attrGet('src');if(src)result.push(String(src));}
+  const tokens = markdown.parse(source, {}), result = htmlImageSources(tokens);
+  for(const token of tokens)for(const child of token.children??[])if(child.type==='image'){const src=child.attrGet('src');if(src)result.push(String(src));}
   return [...new Set(result)];
 }
 export function inlinePlainText(source: string, context?: ReferenceContext): string {

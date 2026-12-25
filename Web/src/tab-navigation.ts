@@ -1,5 +1,5 @@
 import { t } from './localization';
-import { navigateContextMenu } from './context-menu';
+import { contextMenu, type MenuAction } from './context-menu';
 
 export interface TabIdentity { id: string; title: string; path: string }
 
@@ -76,27 +76,17 @@ export function closeTargets(ids: readonly string[], id: string, scope: TabClose
   const index = ids.indexOf(id); if (index < 0) return [];
   return scope === 'all' ? [...ids] : scope === 'left' ? ids.slice(0, index) : scope === 'right' ? ids.slice(index + 1) : [id];
 }
-let dismissTabMenu: (() => void) | undefined;
-export function showTabMenu(event: MouseEvent, ids: string[], id: string, close: (scope: TabCloseScope) => void): void {
-  event.preventDefault(); dismissTabMenu?.();
-  const menu = document.createElement('div'), previous = document.activeElement, events = new AbortController(); menu.id = 'tab-menu'; menu.className = 'table-menu'; menu.setAttribute('role', 'menu');
+export function showTabMenu(event: MouseEvent, ids: string[], id: string, close: (scope: TabCloseScope) => void, fileActions: MenuAction[] = []): void {
+  event.preventDefault();
   const index = ids.indexOf(id);
-  const dismiss = () => {
-    dismissTabMenu = undefined;
-    const focused = menu.contains(document.activeElement); events.abort(); menu.remove();
-    if (focused && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-    document.dispatchEvent(new Event('tab-menu-dismissed'));
-  };
-  dismissTabMenu = dismiss;
-  const outside = (e: Event) => { if (!menu.contains(e.target as Node)) dismiss(); };
   const choices: [TabCloseScope, string][] = [['current', t('关闭当前', 'Close Tab')]];
   if (index > 0) choices.push(['left', t('关闭左侧全部', 'Close Tabs to the Left')]);
   if (index < ids.length - 1) choices.push(['right', t('关闭右侧全部', 'Close Tabs to the Right')]);
   choices.push(['all', t('关闭所有', 'Close All Tabs')]);
-  for (const [scope, text] of choices) { const button = document.createElement('button'); button.dataset.scope = scope; button.setAttribute('role', 'menuitem'); button.textContent = text; button.onclick = () => { dismiss(); close(scope); }; menu.append(button); }
-  document.body.append(menu); menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4)) + 'px'; menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
-  document.addEventListener('pointerdown', outside, { capture: true, signal: events.signal });
-  navigateContextMenu(menu, dismiss, events.signal);
+  const actions = [...fileActions, ...choices.map(([scope, label], i) =>
+    ({ label, scope, separatorBefore: i === 0 && fileActions.length > 0, run: () => close(scope) }))];
+  contextMenu(event.clientX, event.clientY, actions, '', true,
+    { id: 'tab-menu', onDismiss: () => document.dispatchEvent(new Event('tab-menu-dismissed')) });
 }
 
 export function installReadingTabs(strip: HTMLElement, trigger: HTMLElement): void {
